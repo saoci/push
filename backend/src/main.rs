@@ -41,6 +41,7 @@ impl IntoResponse for Error {
 struct App {
     db: store::Db,
     auth: auth::Auth,
+    github: api::github::Github,
     local_hooks: bool,
     capacity: Arc<Semaphore>,
     runtime: runtime::Runtime,
@@ -66,6 +67,12 @@ fn router(state: Shared) -> Router {
         .route(
             "/settings",
             get(api::manage::settings).put(api::manage::configure),
+        )
+        .route(
+            "/settings/github",
+            post(api::github::bind)
+                .put(api::github::configure)
+                .delete(api::github::unbind),
         )
         .route("/webhooks", get(api::hooks::list).post(api::hooks::create))
         .route(
@@ -104,6 +111,11 @@ fn router(state: Shared) -> Router {
         .route("/api/message/status/{uuid}", get(api::push::status))
         .nest("/api", admin)
         .route("/api/session", get(auth::session).post(auth::login))
+        .route(
+            "/api/auth/github",
+            get(api::github::status).post(api::github::login),
+        )
+        .route(api::github::CALLBACK, get(api::github::callback))
         .route("/message/{link}", get(api::history::page))
         .route("/healthz", get(health))
         .fallback(fallback)
@@ -159,6 +171,7 @@ async fn assets(req: Request) -> Response {
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     };
@@ -166,7 +179,7 @@ async fn assets(req: Request) -> Response {
 }
 
 #[cfg(not(web_assets))]
-async fn assets() -> impl IntoResponse {
+async fn assets(_req: Request) -> impl IntoResponse {
     (
         StatusCode::NOT_FOUND,
         "Run npm ci && npm run build in frontend/ and rebuild Push.",
@@ -197,6 +210,7 @@ async fn serve() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let app = App {
         auth,
         db,
+        github: Default::default(),
         local_hooks: env::var("ALLOW_LOCAL_WEBHOOKS").as_deref() == Ok("1"),
         capacity: Arc::new(Semaphore::new(32)),
         runtime: Default::default(),

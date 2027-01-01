@@ -1,6 +1,26 @@
 use super::*;
 use reqwest::Url;
 
+pub struct GithubBinding {
+    pub origin: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub user_id: i64,
+    pub login: String,
+}
+
+#[derive(Serialize)]
+pub struct LoginMethods {
+    pub github: bool,
+    pub token_login: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -28,6 +48,94 @@ pub(super) fn read_settings(db: &sql::Connection) -> Result<Settings> {
 }
 
 impl Db {
+    pub async fn login_methods(&self, admin: bool) -> Result<LoginMethods> {
+        self.run(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT token_login,login,user_id,origin FROM github_auth WHERE id=1",
+                    [],
+                    |r| {
+                        Ok(LoginMethods {
+                            github: true,
+                            token_login: r.get(0)?,
+                            login: if admin { Some(r.get(1)?) } else { None },
+                            user_id: if admin {
+                                Some(r.get::<_, i64>(2)?.to_string())
+                            } else {
+                                None
+                            },
+                            origin: if admin { Some(r.get(3)?) } else { None },
+                        })
+                    },
+                )
+                .optional()?
+                .unwrap_or(LoginMethods {
+                    github: false,
+                    token_login: true,
+                    login: None,
+                    user_id: None,
+                    origin: None,
+                }))
+        })
+        .await
+    }
+
+    pub async fn set_token_login(&self, enabled: bool) -> Result<()> {
+        self.run(move |db| {
+            if db.execute("UPDATE github_auth SET token_login=? WHERE id=1", [enabled])? == 0 {
+                return Err(invalid("请先绑定 GitHub 账号"));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn github(&self) -> Result<Option<GithubBinding>> {
+        self.run(|db| {
+            Ok(db.query_row(
+                "SELECT origin,client_id,client_secret,user_id,login FROM github_auth WHERE id=1",
+                [],
+                |r| Ok(GithubBinding {
+                    origin: r.get(0)?,
+                    client_id: r.get(1)?,
+                    client_secret: r.get(2)?,
+                    user_id: r.get(3)?,
+                    login: r.get(4)?,
+                }),
+            ).optional()?)
+        })
+        .await
+    }
+
+    pub async fn bind_github(&self, binding: GithubBinding) -> Result<()> {
+        self.run(move |db| {
+            if db.execute(
+                "INSERT INTO github_auth(id,origin,client_id,client_secret,user_id,login)
+                 VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                params![
+                    binding.origin,
+                    binding.client_id,
+                    binding.client_secret,
+                    binding.user_id,
+                    binding.login
+                ],
+            )? == 0
+            {
+                return Err(Error(StatusCode::CONFLICT, "请先解除现有 GitHub 绑定"));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn unbind_github(&self) -> Result<()> {
+        self.run(|db| {
+            db.execute("DELETE FROM github_auth", [])?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn settings(&self) -> Result<Settings> {
         self.run(|db| read_settings(db)).await
     }

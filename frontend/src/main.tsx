@@ -2,9 +2,19 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { PanelLoading, SessionLoading } from "./components/Loading"
 import { Button, Input, LayerCard, KumoLocaleProvider, useSidebar } from "@cloudflare/kumo"
-import { ArrowClockwise, PaperPlaneTilt, X } from "@phosphor-icons/react"
+import { ArrowClockwise, GithubLogo, PaperPlaneTilt, X } from "@phosphor-icons/react"
 import { Navigation, NavigationProvider, NavigationToggle, pages } from "./components/Navigation"
-import { api, reason, useRemote, type Channel, type Draft, type Report, type Session } from "./api"
+import {
+  api,
+  reason,
+  startGithub,
+  useRemote,
+  type Channel,
+  type Draft,
+  type LoginMethods,
+  type Report,
+  type Session,
+} from "./api"
 import { Alert, Brand } from "./components/Common"
 import { Composer } from "./components/Composer"
 import { Trend } from "./components/Trend"
@@ -16,13 +26,34 @@ const Channels = lazy(() => import("./pages/Channels"))
 const Settings = lazy(() => import("./pages/Settings"))
 const Webhooks = lazy(() => import("./pages/Webhooks"))
 const Guide = lazy(() => import("./pages/Guide"))
+const githubMessages = new Map([
+  ["cancelled", "已取消 GitHub 授权。"],
+  ["expired", "GitHub 授权已过期或无效，请在同一浏览器重新操作。"],
+  ["denied", "该 GitHub 账号没有管理权限，请切换到已绑定的账号。"],
+  ["failed", "GitHub 授权失败，请检查网络、应用凭据和回调地址后重试。"],
+])
+const url = new URL(location.href)
+const githubError = githubMessages.get(url.searchParams.get("github") ?? "") ?? ""
+if (githubError) {
+  url.searchParams.delete("github")
+  history.replaceState(null, "", url)
+}
+
 const current = () =>
   Math.max(
     0,
     pages.findIndex((p) => p.hash === location.hash),
   )
 
-function Console({ session, logout }: { session: Session; logout: () => void }) {
+function Console({
+  session,
+  logout,
+  authError,
+}: {
+  session: Session
+  logout: () => void
+  authError: string
+}) {
   const { isMobile, openMobile } = useSidebar()
   const [page, navigate] = useState(current)
   const [revision, update] = useState(0)
@@ -109,7 +140,7 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
             发送消息
           </Button>
         </header>
-        <Alert text={error || logoutError} />
+        <Alert text={error || logoutError || (page === 5 ? authError : "")} />
         {report && (
           <div role="status" className={"notice " + (report.success ? "positive" : "negative")}>
             <div>
@@ -177,8 +208,7 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
 
 function App() {
   const [session, setSession] = useState<Session | null>()
-  const [error, setError] = useState("")
-  const [pending, setPending] = useState(false)
+  const [error, setError] = useState(githubError)
   useEffect(() => {
     void api<Session | undefined>("session")
       .then((value) => setSession(value ?? null))
@@ -193,25 +223,13 @@ function App() {
     window.addEventListener("session-ended", expired)
     return () => window.removeEventListener("session-ended", expired)
   }, [])
-  async function login(form: HTMLFormElement) {
-    const key = String(new FormData(form).get("key")).trim()
-    if (!key) return setError("请输入管理令牌")
-    setPending(true)
-    setError("")
-    try {
-      setSession(await api<Session>("session", "POST", undefined, key))
-    } catch (e) {
-      setError(reason(e))
-    } finally {
-      setPending(false)
-    }
-  }
   if (session === undefined) return <SessionLoading />
   if (session)
     return (
       <NavigationProvider>
         <Console
           session={session}
+          authError={error}
           logout={() => {
             setSession(null)
             setError("")
@@ -219,15 +237,47 @@ function App() {
         />
       </NavigationProvider>
     )
+  return <Login error={error} setError={setError} setSession={setSession} />
+}
+
+function Login({
+  error,
+  setError,
+  setSession,
+}: {
+  error: string
+  setError: (message: string) => void
+  setSession: (session: Session) => void
+}) {
+  const { data, loading, error: loadError } = useRemote<LoginMethods>("auth/github", 0)
+  const [pending, setPending] = useState<"token" | "github">()
+  async function login(form?: HTMLFormElement) {
+    setError("")
+    setPending(form ? "token" : "github")
+    try {
+      if (!form) return await startGithub()
+      const key = String(new FormData(form).get("key")).trim()
+      if (!key) return setError("请输入管理令牌")
+      setSession(await api<Session>("session", "POST", undefined, key))
+    } catch (e) {
+      setError(reason(e))
+    } finally {
+      setPending(undefined)
+    }
+  }
+  if (loading) return <SessionLoading />
   return (
     <main className="login">
       <LayerCard className="login-panel">
         <Brand />
         <div>
           <h1>登录控制台</h1>
-          <p className="muted">
-            使用首次启动日志中的 <code>ADMIN_TOKEN</code> 登录。
-          </p>
+          {data && !data.github && (
+            <p className="muted">
+              使用首次启动日志中的 <code>ADMIN_TOKEN</code> 登录。
+            </p>
+          )}
+          {data && !data.token_login && <p className="muted">请使用已绑定的 GitHub 账号登录。</p>}
         </div>
         <form
           className="fields"
@@ -236,19 +286,49 @@ function App() {
             void login(event.currentTarget)
           }}
         >
-          <input hidden readOnly value="admin" autoComplete="username" />
-          <Input
-            name="key"
-            label="管理令牌"
-            required
-            type="password"
-            autoComplete="current-password"
-            placeholder="输入管理令牌"
-          />
-          <Alert text={error} />
-          <Button type="submit" variant="primary" loading={pending}>
-            登录
-          </Button>
+          {data?.token_login && (
+            <>
+              <input hidden readOnly value="admin" autoComplete="username" />
+              <Input
+                name="key"
+                label="管理令牌"
+                required
+                type="password"
+                autoComplete="current-password"
+                placeholder="输入管理令牌"
+              />
+            </>
+          )}
+          <Alert text={error || loadError} />
+          {loadError && (
+            <Button type="button" onClick={() => location.reload()}>
+              重新加载
+            </Button>
+          )}
+          {data?.token_login && (
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!!pending}
+              loading={pending === "token"}
+            >
+              登录
+            </Button>
+          )}
+          {data?.github && data.token_login && <div className="login-divider">或</div>}
+          {data?.github && (
+            <Button
+              type="button"
+              variant={data.token_login ? "secondary" : "primary"}
+              className="github-login"
+              disabled={!!pending}
+              loading={pending === "github"}
+              onClick={() => void login()}
+            >
+              <GithubLogo weight="fill" size={18} aria-hidden />
+              使用 GitHub 登录
+            </Button>
+          )}
         </form>
       </LayerCard>
     </main>

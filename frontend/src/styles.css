@@ -188,6 +188,26 @@ aside.console-nav {
   width: 100%;
   margin-top: 4px;
 }
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.login-divider::before,
+.login-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.login-panel .github-login {
+  --color-kumo-brand: #18181b;
+}
+.external-icon {
+  display: inline;
+  vertical-align: -2px;
+}
 .fields,
 .guide-panel {
   display: grid;
@@ -362,6 +382,14 @@ aside.console-nav {
 .channel-name {
   min-width: 0;
   max-width: 100%;
+}
+.channel-logo {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: white;
+  border-radius: 22%;
+  object-fit: contain;
 }
 .channel-row {
   padding: 16px 20px;

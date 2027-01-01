@@ -37,3 +37,13 @@ CREATE TABLE IF NOT EXISTS push_token (
   id INTEGER PRIMARY KEY CHECK(id=1),
   hash TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS github_auth (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  origin TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  client_secret TEXT NOT NULL,
+  user_id INTEGER NOT NULL CHECK(user_id>0),
+  login TEXT NOT NULL,
+  token_login INTEGER NOT NULL DEFAULT 1 CHECK(token_login IN (0,1))
+);

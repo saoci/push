@@ -1,3 +1,4 @@
+pub mod github;
 pub mod history;
 pub mod hooks;
 pub mod manage;

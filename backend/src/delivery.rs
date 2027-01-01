@@ -43,7 +43,7 @@ mod smtp;
 pub mod socket;
 pub mod telegram;
 mod tencent;
-mod transport;
+pub(crate) mod transport;
 use crate::store::Message;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::hmac;

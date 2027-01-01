@@ -75,6 +75,23 @@ websocat -H="Authorization: Bearer $WS_KEY" \
 
 `WS_KEY` 是创建通道时填写的连接密钥，长度为 24 至 256 个非空格可打印 ASCII 字符。多个通道共用密钥时，请把 `admin` 换成 URL 编码后的通道名，或使用 `/api/register_client/admin?channel=desktop`。旧客户端也可通过 `secret` 参数传递密钥，注意避免记录完整 URL。
 
+## 控制台登录
+
+按[绑定步骤](../README.md#github-登录可选)配置 GitHub。控制台使用 `X-Push-Client: web`，管理接口还需有效的 `push_sid` 会话 Cookie。下表中的 `origin` 为浏览器的 `location.origin`，不含路径或末尾斜杠。POST 和 PUT 的请求体使用 JSON。
+
+| 路径 | 用途 |
+| :--- | :--- |
+| `GET /api/auth/github` | 返回 `github` 和 `token_login` 两个布尔值。管理员在绑定后还可看到 `login`、`user_id`（字符串）和 `origin` |
+| `POST /api/settings/github` | 管理员提交 `origin`、`client_id`、`client_secret`，返回授权地址 `url`。授权成功后才保存绑定，已有绑定时返回 409 |
+| `POST /api/auth/github` | 提交 `origin`，返回登录授权地址 `url`。仅允许使用绑定时的地址 |
+| `GET /api/auth/github/callback` | GitHub 的浏览器回调。验证一次性状态和浏览器 Cookie，完成绑定或登录后重定向回控制台 |
+| `PUT /api/settings/github` | 管理员提交 `{"token_login":false}` 关闭密码登录，传 `true` 重新开启。未绑定时返回 400 |
+| `DELETE /api/settings/github` | 管理员解除绑定，撤销 GitHub 会话及未完成的授权，恢复管理令牌登录 |
+
+在发起授权的浏览器中打开返回的 `url`。授权有效期为 10 分钟，服务重启后需要重新发起。服务端使用 [GitHub OAuth 授权码流程](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)和 PKCE，每次登录都核对 GitHub 数字 ID。授权失败或取消时，控制台显示提示。
+
+密码登录使用 `POST /api/session` 和 `Authorization: Bearer <ADMIN_TOKEN>`，关闭后返回 403。两种方式共用 12 小时会话，使用 `DELETE /api/session` 退出。推送接口仍使用独立的推送令牌。
+
 ## 运行与数据
 
 - **监听**　示例在 Docker 宿主机执行，远程调用时将 `127.0.0.1` 换成服务器 IP。镜像内监听 `0.0.0.0:3000`，默认映射至宿主机 `8976`。直接运行二进制默认监听 `127.0.0.1:3000`，可通过 `BIND_ADDR` 和 `PORT` 调整。外部系统回调时，通过同机 HTTPS 反向代理按需开放路径，避免记录令牌和请求体。

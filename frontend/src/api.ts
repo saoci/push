@@ -93,6 +93,20 @@ export interface Report {
 export interface Session {
   version: string
 }
+export interface LoginMethods {
+  github: boolean
+  token_login: boolean
+  login?: string
+  user_id?: string
+  origin?: string
+}
+
+export async function startGithub(credentials?: { client_id: string; client_secret: string }) {
+  const path = credentials ? "settings/github" : "auth/github"
+  const { url } = await api<{ url: string }>(path, "POST", { origin: location.origin, ...credentials })
+  location.assign(url)
+}
+
 export type Format = "raw" | "markdown" | "code"
 export interface Content {
   title: string

@@ -77,13 +77,18 @@ pub async fn throttle(State(app): State<Shared>, req: Request, next: Next) -> Re
     let path = req.uri().path();
     let (bucket, max) = if path == "/api/session" && req.method() == "POST" {
         (1, 15)
+    } else if path == crate::api::github::CALLBACK
+        || (path == "/api/auth/github" || path == "/api/settings/github") && req.method() == "POST"
+    {
+        (4, 30)
     } else if path == "/push"
         || path.starts_with("/push/")
         || path.ends_with(".send")
         || path.starts_with("/webhook/")
     {
         (2, app.runtime.rpm.load(Ordering::Relaxed))
-    } else if path.starts_with("/api/register_client/")
+    } else if path == "/api/auth/github"
+        || path.starts_with("/api/register_client/")
         || path.starts_with("/api/message/status/")
         || path.starts_with("/message/")
     {

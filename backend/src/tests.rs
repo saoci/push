@@ -1,3 +1,4 @@
+mod github;
 mod hooks;
 use super::*;
 use axum::{
@@ -19,11 +20,16 @@ struct Site {
 
 impl Site {
     async fn new(local_hooks: bool) -> Self {
+        Self::with_github(local_hooks, Default::default()).await
+    }
+
+    async fn with_github(local_hooks: bool, github: api::github::Github) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = store::Db::open(dir.path().join("push.db")).await.unwrap();
         let app = Arc::new(App {
             db,
             auth: auth::Auth::new(ADMIN.into()).unwrap(),
+            github,
             local_hooks,
             capacity: Arc::new(Semaphore::new(32)),
             runtime: Default::default(),

@@ -15,7 +15,19 @@ const TTL: u64 = 12 * 60 * 60;
 
 pub struct Auth {
     admin: String,
-    sessions: Mutex<VecDeque<(String, Instant)>>,
+    sessions: Mutex<VecDeque<Session>>,
+}
+
+#[derive(PartialEq)]
+pub enum Login {
+    Token,
+    Github,
+}
+
+struct Session {
+    id: String,
+    created: Instant,
+    login: Login,
 }
 
 impl Auth {
@@ -51,6 +63,36 @@ impl Auth {
             admin,
             sessions: Mutex::default(),
         })
+    }
+
+    pub fn valid(&self, id: &str) -> bool {
+        self.sessions.lock().unwrap().iter().any(|s| {
+            bool::from(s.id.as_bytes().ct_eq(id.as_bytes())) && s.created.elapsed().as_secs() < TTL
+        })
+    }
+
+    pub fn issue(&self, login: Login, secure: bool) -> Result<String> {
+        let id = random_key()?;
+        let secure = if secure { "; Secure" } else { "" };
+        let cookie =
+            format!("push_sid={id}; Path=/api; SameSite=Strict; HttpOnly; Max-Age={TTL}{secure}");
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.len() >= 16 {
+            sessions.pop_front();
+        }
+        sessions.push_back(Session {
+            id,
+            created: Instant::now(),
+            login,
+        });
+        Ok(cookie)
+    }
+
+    pub fn revoke_github(&self) {
+        self.sessions
+            .lock()
+            .unwrap()
+            .retain(|s| s.login != Login::Github);
     }
 }
 
@@ -89,32 +131,25 @@ fn bearer(headers: &HeaderMap, expected: &str) -> Result<()> {
     }
 }
 
-fn session_id(headers: &HeaderMap) -> Result<&str> {
-    // A custom header also keeps cross-origin forms from using the session.
-    if headers.get("x-push-client").is_none_or(|h| h != "web") {
-        return Err(DENIED);
-    }
+pub fn cookie<'a>(headers: &'a HeaderMap, prefix: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|s| s.split(';'))
-        .find_map(|v| v.trim().strip_prefix("push_sid="))
-        .ok_or(DENIED)
+        .find_map(|v| v.trim().strip_prefix(prefix))
+}
+
+pub fn session_id(headers: &HeaderMap) -> Result<&str> {
+    // A custom header also keeps cross-origin forms from using the session.
+    if headers.get("x-push-client").is_none_or(|h| h != "web") {
+        return Err(DENIED);
+    }
+    cookie(headers, "push_sid=").ok_or(DENIED)
 }
 
 pub fn verify(app: &App, headers: &HeaderMap) -> Result<()> {
-    let id = session_id(headers)?;
-    let valid = app
-        .auth
-        .sessions
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(token, time)| {
-            token.as_bytes().ct_eq(id.as_bytes()).into() && time.elapsed().as_secs() < TTL
-        });
-    if !valid {
+    if !app.auth.valid(session_id(headers)?) {
         return Err(DENIED);
     }
     Ok(())
@@ -126,24 +161,23 @@ pub async fn admin(State(app): State<Shared>, req: Request, next: Next) -> Resul
 }
 
 pub async fn login(State(app): State<Shared>, headers: HeaderMap) -> Result<Response> {
-    bearer(&headers, &app.auth.admin)?;
-    let id = random_key()?;
-    let cookie = format!("push_sid={id}; Path=/api; SameSite=Strict; HttpOnly; Max-Age={TTL}");
-    let mut sessions = app.auth.sessions.lock().unwrap();
-    if sessions.len() >= 16 {
-        sessions.pop_front();
+    if !app.db.login_methods(false).await?.token_login {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "密码登录已关闭，请使用 GitHub 登录",
+        ));
     }
-    sessions.push_back((id, Instant::now()));
+    bearer(&headers, &app.auth.admin)?;
+    let secure = headers
+        .get(header::ORIGIN)
+        .is_some_and(|v| v.as_bytes().starts_with(b"https://"));
+    let cookie = app.auth.issue(Login::Token, secure)?;
     Ok(([(header::SET_COOKIE, cookie)], session_info()).into_response())
 }
 
 pub async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Result<Response> {
     let id = session_id(&headers)?;
-    app.auth
-        .sessions
-        .lock()
-        .unwrap()
-        .retain(|(token, _)| token != id);
+    app.auth.sessions.lock().unwrap().retain(|s| s.id != id);
     Ok((
         [(
             header::SET_COOKIE,

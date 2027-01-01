@@ -2,6 +2,7 @@ import { useState } from "react"
 import { Button, Checkbox, Input, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
 import { api, reason, useRemote, type Settings as Preferences } from "../api"
 import { Alert } from "../components/Common"
+import { GithubSettings } from "../components/GithubSettings"
 import { PanelLoading } from "../components/Loading"
 import { OneTimeKey } from "../components/Secrets"
 
@@ -52,6 +53,7 @@ export default function Settings({ revision, refresh }: { revision: number; refr
       <LayerCard className="guide-panel">
         <PushToken revision={revision} refresh={refresh} />
       </LayerCard>
+      <GithubSettings revision={revision} refresh={refresh} />
       <LayerCard className="guide-panel">
         <h2>消息与存储</h2>
         <form

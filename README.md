@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="https://api.iconify.design/ph/paper-plane-tilt-fill.svg?color=%23f76b00" width="32" height="32" alt=""> Push
+  <img src="frontend/public/push.svg" width="32" height="32" alt=""> Push
 </h1>
 
 <p align="center">
@@ -59,6 +59,22 @@ docker logs push
 
 1. 从首次启动日志复制 `ADMIN_TOKEN`，登录管理控制台（[本机访问](http://127.0.0.1:8976)）。令牌保存在宿主机 `./data/admin.token`，重启或重建容器时复用，不再打印。请限制日志和数据目录的访问。
 2. 在「设置 → 全局推送令牌」点击「生成推送令牌」，保存只显示一次的 `PUSH_TOKEN`。可随时重新生成或撤销。单通道脚本建议使用独立通道令牌。
+
+### GitHub 登录（可选）
+
+1. 用管理令牌登录，打开「设置 → GitHub 登录」。请使用日常访问的 HTTPS 地址。本机开发也可使用 HTTP 的 `127.0.0.1`、`localhost` 或 `[::1]`。
+2. [创建 GitHub OAuth App](https://github.com/settings/applications/new)。Homepage URL 填控制台地址，例如 `https://push.example.com`。Authorization callback URL 从设置页复制，例如 `https://push.example.com/api/auth/github/callback`。
+3. 在 GitHub 生成 Client Secret，把它和 Client ID 填回设置页。点击「前往 GitHub 绑定」，确认授权的账号。返回后核对账号名和数字 ID。
+
+只有这一个账号可通过 GitHub 管理控制台。登录时请使用绑定时的协议、域名和端口。服务端需能访问 `github.com` 和 `api.github.com`。反向代理应转发回调查询参数，并避免记录授权码。应用密钥保存在 SQLite 中，请保护数据目录和备份。Push 不保存 GitHub 访问令牌，也不请求仓库权限。
+
+建议先在隐私窗口试一次 GitHub 登录，再取消勾选「允许密码登录（管理令牌）」。关闭后，现有会话仍有效，新的 `ADMIN_TOKEN` 登录会被拒绝。解除绑定会删除本地应用凭据、结束 GitHub 会话并恢复管理令牌登录。推送令牌不受影响。
+
+**无法登录时**，在服务器上停止 Push，备份完整数据目录。使用有权写入该目录的账号执行以下命令，按实际路径替换 `./data`。重启后可使用 `admin.token` 中的原令牌登录。
+
+```sh
+sqlite3 ./data/push.db 'UPDATE github_auth SET token_login=1 WHERE id=1;'
+```
 
 ## 推送
 

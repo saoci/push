@@ -21,7 +21,7 @@ import {
   Power,
 } from "@phosphor-icons/react"
 import { api, reason, type Channel, type Kind, type Member, type Report } from "../api"
-import { Alert, icons, colors, types, timestamp } from "../components/Common"
+import { Alert, ChannelLogo, ChannelName, types, timestamp } from "../components/Common"
 import { ChannelFields, GroupFields, channelValues } from "../components/ChannelFields"
 import { OneTimeKey } from "../components/Secrets"
 
@@ -31,7 +31,10 @@ type Props = {
   send: (channel: Channel) => void
   onReport: (r: Report | null) => void
 }
-const options = (Object.keys(types) as Kind[]).map((value) => ({ value, label: types[value] }))
+const options = (Object.keys(types) as Kind[]).map((value) => ({
+  value,
+  label: <ChannelName kind={value} />,
+}))
 const prompts = {
   remove: ["删除通道", "删除配置后，已发送的消息记录仍会保留。", "删除"],
   renew: ["重置通道令牌", "旧令牌将立即失效，请同步更新调用脚本。", "重置"],
@@ -132,7 +135,6 @@ export default function Channels({ channels, onChange, send, onReport }: Props) 
         <LayerCard.Primary className="flush">
           {visible.length === 0 && <div className="empty">没有匹配的通道</div>}
           {visible.map((ch) => {
-            const Icon = icons[ch.kind]
             const url = "channels/" + ch.id
             const info =
               ch.kind === "inbox"
@@ -143,7 +145,7 @@ export default function Channels({ channels, onChange, send, onReport }: Props) 
             return (
               <div className="channel-row" key={ch.id}>
                 <div className="channel-info">
-                  <Icon size={25} color={colors[ch.kind]} aria-hidden />
+                  <ChannelLogo kind={ch.kind} size={28} />
                   <div>
                     <div className="inline-item wrap-items">
                       <strong>{ch.name}</strong>

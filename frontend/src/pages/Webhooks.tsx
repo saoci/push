@@ -11,7 +11,7 @@ import {
 } from "@cloudflare/kumo"
 import { ArrowsClockwise, PencilSimple, Plus, Trash, WebhooksLogo } from "@phosphor-icons/react"
 import { api, useRemote, reason, type Channel, type Hook } from "../api"
-import { Alert } from "../components/Common"
+import { Alert, ChannelName } from "../components/Common"
 import { PanelLoading } from "../components/Loading"
 import { OneTimeKey } from "../components/Secrets"
 
@@ -193,7 +193,7 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
                 value={channel}
                 items={channels.map((c) => ({
                   value: String(c.id),
-                  label: c.name + (c.enabled ? "" : "（已停用）"),
+                  label: <ChannelName kind={c.kind} name={c.name + (c.enabled ? "" : "（已停用）")} />,
                 }))}
                 onValueChange={(v) => v && select(v)}
               />

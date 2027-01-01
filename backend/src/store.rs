@@ -25,7 +25,7 @@ const NO_MESSAGE: Error = Error(StatusCode::NOT_FOUND, "消息不存在");
 mod settings;
 pub use channels::{Channel, Edit};
 use channels::{by_id, by_name};
-pub use settings::Settings;
+pub use settings::{GithubBinding, LoginMethods, Settings};
 
 #[derive(Default, Clone, Serialize)]
 pub struct Message {
