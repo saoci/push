@@ -56,6 +56,12 @@ fn router(state: Shared) -> Router {
             post(api::manage::token).delete(api::manage::revoke),
         )
         .route(
+            "/push-token",
+            get(api::manage::push_token_status)
+                .put(api::manage::set_push_token)
+                .delete(api::manage::revoke_push_token),
+        )
+        .route(
             "/settings",
             get(api::manage::settings).put(api::manage::configure),
         )
@@ -167,14 +173,11 @@ async fn assets() -> impl IntoResponse {
 
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let auth = auth::Auth::new(
-        env::var("ADMIN_TOKEN").map_err(|_| "Set ADMIN_TOKEN before starting Push")?,
-        env::var("PUSH_TOKEN").map_err(|_| "Set PUSH_TOKEN before starting Push")?,
-    )?;
     let dir = PathBuf::from(env::var_os("DATA_DIR").unwrap_or_else(|| "data".into()));
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     std::fs::create_dir_all(&dir)?;
+    let auth = auth::Auth::load(&dir)?;
     let db = store::Db::open(dir.join("push.db")).await?;
     let app = App {
         auth,

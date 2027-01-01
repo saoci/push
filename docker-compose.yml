@@ -1,0 +1,12 @@
+services:
+  push:
+    image: ghcr.io/saoci/push:v0.2.1
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    volumes:
+      - push-data:/data
+
+volumes:
+  push-data:
+    name: push-data

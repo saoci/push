@@ -8,8 +8,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const ADMIN: &str = "admin-token-for-local-tests-only";
-const PUSH: &str = "sender-token-for-local-tests-only";
+const ADMIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PUSH: &str = "push_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 struct Site {
     router: Router,
@@ -23,7 +23,7 @@ impl Site {
         let db = store::Db::open(dir.path().join("push.db")).await.unwrap();
         let app = Arc::new(App {
             db,
-            auth: auth::Auth::new(ADMIN.into(), PUSH.into()).unwrap(),
+            auth: auth::Auth::new(ADMIN.into()).unwrap(),
             local_hooks,
             capacity: Arc::new(Semaphore::new(32)),
             runtime: Default::default(),
@@ -40,6 +40,8 @@ impl Site {
         let cookie = login.headers()[header::SET_COOKIE].to_str().unwrap();
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
         site.cookie = cookie.split(';').next().unwrap().into();
+        site.call("PUT", "/api/push-token", json!({"token":PUSH}), 204)
+            .await;
         site
     }
 
@@ -100,8 +102,8 @@ impl Site {
 
 #[tokio::test]
 async fn credentials_and_logout() {
-    assert!(auth::Auth::new(PUSH.into(), PUSH.into()).is_err());
-    assert!(auth::Auth::new("short".into(), PUSH.into()).is_err());
+    assert!(auth::Auth::new(PUSH.into()).is_err());
+    assert!(auth::Auth::new("short".into()).is_err());
     let site = Site::new(false).await;
     for key in ["", PUSH, "cookie"] {
         assert_eq!(
@@ -424,3 +426,61 @@ async fn group_membership_is_stable_and_secrets_are_write_only() {
 mod dispatch;
 mod records;
 mod transports;
+
+#[test]
+fn generated_admin_is_private_and_persistent() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("admin.token");
+    auth::Auth::load(dir.path()).unwrap();
+    let first = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(first.len(), 64);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    auth::Auth::load(dir.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), first);
+    std::fs::write(&file, "invalid").unwrap();
+    assert!(auth::Auth::load(dir.path()).is_err());
+}
+
+#[tokio::test]
+async fn global_push_key_is_private_rotatable_and_revocable() {
+    let site = Site::new(false).await;
+    let url = "/api/push-token";
+    let next = format!("push_{}", auth::random_key().unwrap());
+    for method in ["GET", "PUT", "DELETE"] {
+        assert_eq!(
+            site.request(
+                method,
+                url,
+                PUSH,
+                "application/json",
+                &json!({"token":next}).to_string()
+            )
+            .await
+            .status(),
+            401
+        );
+    }
+    assert_eq!(
+        site.call("GET", url, Value::Null, 200).await,
+        json!({"enabled":true})
+    );
+    site.call("PUT", url, json!({"token":ADMIN}), 400).await;
+    site.call("PUT", url, json!({"token":next}), 204).await;
+    let send = async |key: String| {
+        site.request("GET", "/push?content=test", &key, "", "")
+            .await
+            .status()
+    };
+    assert_eq!(send(PUSH.into()).await, 401);
+    assert_eq!(send(next.clone()).await, 200);
+    site.call("DELETE", url, Value::Null, 204).await;
+    assert_eq!(send(next).await, 401);
+    assert_eq!(
+        site.call("GET", url, Value::Null, 200).await,
+        json!({"enabled":false})
+    );
+}

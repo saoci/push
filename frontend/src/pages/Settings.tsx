@@ -3,6 +3,7 @@ import { Button, Checkbox, Input, LayerCard, LayerDialog as Dialog } from "@clou
 import { api, reason, useRemote, type Settings as Preferences } from "../api"
 import { Alert } from "../components/Common"
 import { PanelLoading } from "../components/Loading"
+import { OneTimeKey } from "../components/Secrets"
 
 export default function Settings({ revision, refresh }: { revision: number; refresh: () => void }) {
   const { data, error, loading } = useRemote<Preferences>("settings", revision)
@@ -48,6 +49,9 @@ export default function Settings({ revision, refresh }: { revision: number; refr
   }
   return (
     <>
+      <LayerCard className="guide-panel">
+        <PushToken revision={revision} refresh={refresh} />
+      </LayerCard>
       <LayerCard className="guide-panel">
         <h2>消息与存储</h2>
         <form
@@ -139,6 +143,74 @@ export default function Settings({ revision, refresh }: { revision: number; refr
           </Dialog.Actions>
         </Dialog.Content>
       </Dialog.Alert>
+    </>
+  )
+}
+
+function PushToken({ revision, refresh }: { revision: number; refresh: () => void }) {
+  const { data, loading, error } = useRemote<{ enabled: boolean }>("push-token", revision)
+  const [token, reveal] = useState("")
+  const [action, ask] = useState<"重新生成" | "撤销">()
+  const [busy, working] = useState(false)
+  const [problem, report] = useState("")
+
+  async function apply() {
+    working(true)
+    report("")
+    try {
+      if (action === "撤销") {
+        await api("push-token", "DELETE")
+      } else {
+        const bytes = crypto.getRandomValues(new Uint8Array(32))
+        const key = "push_" + Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("")
+        await api("push-token", "PUT", { token: key })
+        reveal(key)
+      }
+      ask(undefined)
+      refresh()
+    } catch (e) {
+      report(reason(e))
+    } finally {
+      working(false)
+    }
+  }
+
+  return (
+    <>
+      <h2>全局推送令牌</h2>
+      <p className="muted">
+        在浏览器中生成 PUSH_TOKEN，用于向任意已启用的通道发送消息。令牌只显示一次。
+      </p>
+      <div className="inline-item wrap-items">
+        {data?.enabled ? (
+          <>
+            <Button onClick={() => ask("重新生成")}>重新生成</Button>
+            <Button variant="destructive" onClick={() => ask("撤销")}>撤销令牌</Button>
+          </>
+        ) : (
+          <Button variant="primary" loading={loading || busy} disabled={!data} onClick={() => void apply()}>
+            生成推送令牌
+          </Button>
+        )}
+      </div>
+      <Alert text={error || (!action ? problem : "")} />
+      <Dialog.Alert open={!!action} onOpenChange={(open) => {
+        if (!open) { ask(undefined); report("") }
+      }} dismissDisabled={busy}>
+        <Dialog.Content size="sm" closeLabel="关闭">
+          <Dialog.Title>{action}全局推送令牌</Dialog.Title>
+          <Dialog.Body>
+            <p>原令牌将立即失效，使用它的脚本将无法继续推送。独立通道令牌不受影响。</p>
+            <Alert text={problem} />
+          </Dialog.Body>
+          <Dialog.Actions dismissLabel="取消">
+            <Dialog.Action variant="destructive" loading={busy} onClick={() => void apply()}>
+              确认{action}
+            </Dialog.Action>
+          </Dialog.Actions>
+        </Dialog.Content>
+      </Dialog.Alert>
+      <OneTimeKey label="全局推送令牌" value={token} close={() => reveal("")} />
     </>
   )
 }

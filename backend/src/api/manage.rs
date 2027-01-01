@@ -33,12 +33,12 @@ pub async fn configure(
 }
 
 #[derive(Deserialize)]
-pub struct Bot {
+pub struct TokenInput {
     token: String,
 }
 
 pub async fn chats(
-    Json(bot): Json<Bot>,
+    Json(bot): Json<TokenInput>,
 ) -> Result<Json<std::collections::BTreeMap<String, String>>> {
     let chats = tokio::time::timeout(
         std::time::Duration::from_secs(12),
@@ -48,4 +48,50 @@ pub async fn chats(
     .map_err(|_| invalid("Telegram 请求超时"))?
     .map_err(|_| invalid("无法获取会话，请检查 Bot Token 和机器人 Webhook 设置"))?;
     Ok(Json(chats))
+}
+
+pub async fn push_token_status(State(app): State<Shared>) -> Result<Json<serde_json::Value>> {
+    let enabled: bool = app
+        .db
+        .run(|db| {
+            Ok(
+                db.query_row("SELECT EXISTS(SELECT 1 FROM push_token)", [], |row| {
+                    row.get(0)
+                })?,
+            )
+        })
+        .await?;
+    Ok(Json(serde_json::json!({"enabled":enabled})))
+}
+
+pub async fn set_push_token(
+    State(app): State<Shared>,
+    Json(input): Json<TokenInput>,
+) -> Result<StatusCode> {
+    if !auth::push_key(&input.token) {
+        return Err(invalid("推送令牌格式错误"));
+    }
+    let hash = auth::digest(&input.token);
+    app.db
+        .run(move |db| {
+            db.execute(
+                "INSERT OR REPLACE INTO push_token(id,hash) VALUES(1,?)",
+                [hash],
+            )?;
+            Ok(())
+        })
+        .await?;
+    app.runtime.changed();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn revoke_push_token(State(app): State<Shared>) -> Result<StatusCode> {
+    app.db
+        .run(|db| {
+            db.execute("DELETE FROM push_token", [])?;
+            Ok(())
+        })
+        .await?;
+    app.runtime.changed();
+    Ok(StatusCode::NO_CONTENT)
 }

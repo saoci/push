@@ -28,25 +28,38 @@
 
 ## 启动
 
-在源码根目录构建当前版本。Linux Docker 使用主机网络，服务仅监听 `127.0.0.1:3000`。
+Linux 下任选一种方式启动。两种方式均使用主机网络，仅监听 `127.0.0.1:3000`，共用 `push-data` 数据卷。切换部署方式前请先停止原容器。
+
+### Docker Compose
+
+下载 [docker-compose.yml](docker-compose.yml) 后在文件所在目录启动，无需配置令牌或创建 `.env`。
 
 ```sh
-docker build -t push:local .
-export ADMIN_TOKEN="$(openssl rand -hex 24)"
-export PUSH_TOKEN="$(openssl rand -hex 24)"
-
-docker run -d --name push --restart unless-stopped \
-  --network host --read-only -v push-data:/data \
-  -e ADMIN_TOKEN -e PUSH_TOKEN push:local
+docker compose up -d
+docker compose logs push
 ```
 
-请分别保存两个令牌。用 `ADMIN_TOKEN` 登录[管理控制台](http://127.0.0.1:3000)，脚本只需 `PUSH_TOKEN`。数据卷含通道密钥和消息原文，升级前请停服备份。
+### Docker Run
 
-> 使用已发布版本时，跳过构建并将 `push:local` 换成 `ghcr.io/saoci/push:latest`。可用功能以 [Release](https://github.com/saoci/push/releases/latest) 为准。
+Docker 会自动选择适合当前架构的镜像。
+
+```sh
+docker run -d --name push --restart unless-stopped \
+  --network host --read-only -v push-data:/data \
+  ghcr.io/saoci/push:v0.2.1
+docker logs push
+```
+
+### 首次登录
+
+1. 从首次启动日志复制 `ADMIN_TOKEN`，登录[管理控制台](http://127.0.0.1:3000)。令牌保存在 `/data/admin.token`，重启或重建容器时复用，不再打印。请限制日志和数据卷的访问。
+2. 在「设置 → 全局推送令牌」点击「生成推送令牌」，保存只显示一次的 `PUSH_TOKEN`。可随时重新生成或撤销。单通道脚本建议使用独立通道令牌。
+
+> 从 v0.2.0 升级时，请先停服备份整个数据卷。新版不再读取两个令牌环境变量，请用新令牌登录并更新脚本。
 
 ## 推送
 
-在同一终端试发一条消息，打开「消息记录」即可查看。初始默认通道为本地收件箱。
+在终端中把 `PUSH_TOKEN` 设为刚复制的值。试发后打开「消息记录」查看，初始默认通道为本地收件箱。
 
 ```sh
 curl --fail-with-body http://127.0.0.1:3000/push \
@@ -62,7 +75,7 @@ curl --fail-with-body http://127.0.0.1:3000/push \
 <details>
 <summary><strong>构建与镜像体积</strong></summary>
 
-运行镜像基于 `scratch`，以非 root 用户启动，静态程序内嵌控制台。默认使用 [UPX](https://github.com/upx/upx/releases/tag/v5.3.1) 压缩，受限环境可用 `docker build --build-arg PACK=0 -t push:local .` 关闭。
+运行镜像基于 `scratch`，以非 root 用户启动，静态程序内嵌控制台。默认使用 [UPX](https://github.com/upx/upx/releases/tag/v5.3.1) 压缩，受限环境可用 `docker build --build-arg PACK=0 -t ghcr.io/saoci/push:v0.2.1 .` 关闭。
 
 | Linux | 当前源码镜像 | 当前离线包 | 关闭压缩 | [v0.1.0 镜像](https://github.com/saoci/push/actions/runs/53110829838) |
 | :--- | ---: | ---: | ---: | ---: |
@@ -73,7 +86,7 @@ curl --fail-with-body http://127.0.0.1:3000/push \
 
 发布 Release 时自动测试两个架构，上传镜像、离线包及 SHA-256 校验文件。单架构超过 50 MB 时停止发布，正式版同步更新 `latest`。
 
-使用源码启动时，先设置上面的令牌，再运行以下命令。
+直接运行源码时，首次启动的管理令牌会输出到终端。
 
 ```sh
 (cd frontend && npm ci && npm run build)

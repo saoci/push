@@ -32,3 +32,8 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS message_date ON messages(created_at);
 CREATE INDEX IF NOT EXISTS message_status ON messages(status,id);
+
+CREATE TABLE IF NOT EXISTS push_token (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  hash TEXT NOT NULL
+);

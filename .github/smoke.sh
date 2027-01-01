@@ -14,9 +14,6 @@ cleanup() {
   rm -f "$cookie"
 }
 trap cleanup EXIT
-ADMIN_TOKEN=$(openssl rand -hex 24)
-PUSH_TOKEN=$(openssl rand -hex 24)
-export ADMIN_TOKEN PUSH_TOKEN
 url=http://127.0.0.1:18376
 ready() {
   local status
@@ -24,12 +21,22 @@ ready() {
     if status=$(curl -fs "$url/healthz") && [[ "$status" == ok ]]; then return; fi
     sleep 1
   done
-  docker logs "$container"
+  docker logs "$container" 2>&1 | sed '/ADMIN_TOKEN=/d'
   exit 1
 }
 container=$(docker run -d --network host --read-only -v "$volume:/data" \
-  -e ADMIN_TOKEN -e PUSH_TOKEN -e PORT=18376 "$image")
+  -e PORT=18376 "$image")
 ready
+admin_token=$(docker logs "$container" | sed -n 's/^ADMIN_TOKEN=//p')
+[[ "$admin_token" =~ ^[a-f0-9]{64}$ ]]
+admin() {
+  curl --fail-with-body -sS -b "$cookie" -H 'X-Push-Client: web' \
+    -H 'Content-Type: application/json' "$@"
+}
+curl -fsS -c "$cookie" -X POST -H "Authorization: Bearer $admin_token" "$url/api/session" >/dev/null
+admin "$url/api/push-token" | jq -e '.enabled==false'
+push_token="push_$(openssl rand -hex 32)"
+admin -X PUT -d "$(jq -nc --arg token "$push_token" '{token:$token}')" "$url/api/push-token"
 bytes=$(docker export "$container" | wc -c)
 echo "Uncompressed filesystem archive: $bytes bytes" | tee -a "$GITHUB_STEP_SUMMARY"
 (( bytes <= 50000000 ))
@@ -41,19 +48,19 @@ style=$(sed -n 's/.*href="\(\/assets\/[^"]*\.css\)".*/\1/p' <<< "$index")
 [[ $(curl -fsS -o /dev/null -w '%{content_type}' "$url$script") == text/javascript* ]]
 [[ $(curl -fsS -o /dev/null -w '%{content_type}' "$url$style") == text/css* ]]
 [[ $(curl -s -o /dev/null -w '%{http_code}' -d 'content=no' "$url/push") == 401 ]]
-curl -fsS -H "Authorization: Bearer $PUSH_TOKEN" -d 'content=smoke' "$url/push" \
+curl -fsS -H "Authorization: Bearer $push_token" -d 'content=smoke' "$url/push" \
   | jq -e '.success and .results[0].kind=="inbox"'
 docker restart "$container"
 ready
-curl -fsS -c "$cookie" -X POST -H "Authorization: Bearer $ADMIN_TOKEN" "$url/api/session" >/dev/null
+[[ $(docker logs "$container" | sed -n 's/^ADMIN_TOKEN=//p') == "$admin_token" ]]
+curl -fsS -c "$cookie" -X POST -H "Authorization: Bearer $admin_token" "$url/api/session" >/dev/null
 curl -fsS -b "$cookie" -H 'X-Push-Client: web' "$url/api/messages" \
   | jq -e '.total==1 and .items[0].content=="smoke"'
 
 # Exercise persistent jobs and the channel-bound API without leaving loopback.
-admin() {
-  curl --fail-with-body -sS -b "$cookie" -H 'X-Push-Client: web' \
-    -H 'Content-Type: application/json' "$@"
-}
+curl -fsS -H "Authorization: Bearer $push_token" "$url/push?content=restart" | jq -e '.success'
+admin -X DELETE "$url/api/push-token"
+[[ $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $push_token" "$url/push?content=no") == 401 ]]
 group=$(admin -d '{"kind":"group","name":"smoke","enabled":true,"members":[{"id":1}]}' \
   "$url/api/channels" | jq -er '.id')
 token=$(admin -X POST "$url/api/channels/$group/token" | jq -er '.token')
@@ -74,4 +81,4 @@ JSON
 )
 curl -fsS -H 'Content-Type: application/json' -d '{"data":{"tag":"test"}}' "$url/webhook/$key" \
   | jq -e '.success'
-admin "$url/api/messages" | jq -e '.total==3 and .items[0].content=="release test"'
+admin "$url/api/messages" | jq -e '.total==4 and .items[0].content=="release test"'

@@ -19,7 +19,7 @@ function sample(kind: Example) {
   let path = "/push"
   let auth = '  -H "Authorization: Bearer $PUSH_TOKEN"'
   let note =
-    "用部署时的推送令牌发送，或在通道的更多操作中生成独立令牌。独立令牌仅能向绑定通道的预设接收人发送，调用时省略 channel 和 to。"
+    "在「设置」中生成全局推送令牌，或在通道的更多操作中生成独立令牌。独立令牌仅能向绑定通道的预设接收人发送，调用时省略 channel 和 to。"
   let payload: Record<string, unknown> | undefined = { title: "部署完成", content: "所有实例运行正常" }
   switch (kind) {
     case "group":
@@ -50,7 +50,7 @@ function sample(kind: Example) {
     case "hook":
       path = "/webhook/$HOOK_KEY"
       auth = ""
-      payload = { repository: { name: "Push" }, release: { tag_name: "v0.2.0" } }
+      payload = { repository: { name: "Push" }, release: { tag_name: "v0.2.1" } }
       note =
         "在 Webhook 页面创建接口并保留默认规则，将 HOOK_KEY 设为所生成地址的最后一段。接口只会投递到已绑定的通道。"
       break

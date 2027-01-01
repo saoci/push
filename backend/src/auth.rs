@@ -15,27 +15,51 @@ const TTL: u64 = 12 * 60 * 60;
 
 pub struct Auth {
     admin: String,
-    push: String,
     sessions: Mutex<VecDeque<(String, Instant)>>,
 }
 
 impl Auth {
-    pub fn new(admin: String, push: String) -> std::result::Result<Self, &'static str> {
-        if admin == push
-            || [&admin, &push].iter().any(|key| {
-                key.len() < 24 || key.len() > 256 || !key.bytes().all(|c| c.is_ascii_graphic())
-            })
-        {
-            return Err(
-                "ADMIN_TOKEN and PUSH_TOKEN must be distinct, 24–256 printable ASCII characters without spaces",
-            );
+    pub fn load(dir: &std::path::Path) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+        use std::{fs, io::Write};
+        let path = dir.join("admin.token");
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                let key = fs::read_to_string(path)?;
+                return Ok(Self::new(key)?);
+            }
+            Ok(_) => return Err("Expected a regular file at DATA_DIR/admin.token".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        let auth = Self::new(random_key().map_err(|e| e.1)?)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(path)?;
+        file.write_all(auth.admin.as_bytes())?;
+        file.sync_all()?;
+        println!("ADMIN_TOKEN={}", auth.admin);
+        Ok(auth)
+    }
+
+    pub fn new(admin: String) -> std::result::Result<Self, &'static str> {
+        if !hex_key(&admin) {
+            return Err("Invalid saved admin.token");
         }
         Ok(Self {
             admin,
-            push,
             sessions: Mutex::default(),
         })
     }
+}
+
+fn hex_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn push_key(key: &str) -> bool {
+    key.strip_prefix("push_").is_some_and(hex_key)
 }
 
 pub fn random_key() -> Result<String> {
@@ -145,6 +169,7 @@ pub async fn session(State(app): State<Shared>, headers: HeaderMap) -> Response 
 // Scope is checked inside the same SQLite transaction as fan-out and record creation.
 pub enum Scope {
     All,
+    Global(String),
     Channel(String),
     Fixed(i64),
 }
@@ -154,6 +179,12 @@ impl Scope {
         use tokio_rusqlite::OptionalExtension;
         match self {
             Self::All => Ok(None),
+            Self::Global(hash) => db
+                .query_row("SELECT 1 FROM push_token WHERE hash=?", [hash], |_| {
+                    Ok(None)
+                })
+                .optional()?
+                .ok_or(DENIED),
             Self::Fixed(id) => Ok(Some(*id)),
             Self::Channel(hash) => db
                 .query_row(
@@ -177,11 +208,14 @@ pub fn credential(headers: &HeaderMap) -> Option<&str> {
 }
 
 pub fn authorize(app: &App, key: &str) -> Result<Scope> {
-    if bool::from(key.as_bytes().ct_eq(app.auth.push.as_bytes())) {
-        return Ok(Scope::All);
-    }
-    if key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if bool::from(key.as_bytes().ct_eq(app.auth.admin.as_bytes())) {
         return Err(DENIED);
     }
-    Ok(Scope::Channel(digest(key)))
+    if push_key(key) {
+        Ok(Scope::Global(digest(key)))
+    } else if hex_key(key) {
+        Ok(Scope::Channel(digest(key)))
+    } else {
+        Err(DENIED)
+    }
 }

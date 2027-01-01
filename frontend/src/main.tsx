@@ -226,7 +226,7 @@ function App() {
         <div>
           <h1>登录控制台</h1>
           <p className="muted">
-            使用部署时设置的 <code>ADMIN_TOKEN</code> 登录。
+            使用首次启动日志中的 <code>ADMIN_TOKEN</code> 登录。
           </p>
         </div>
         <form
