@@ -16,16 +16,18 @@ FROM source AS test
 RUN cargo test --locked
 
 FROM source AS build
-ENV RUSTFLAGS="-C target-feature=+crt-static"
-RUN cargo build --release --locked \
-    && ! readelf -l target/release/push | grep -q INTERP \
+# Explicit --target keeps the static CRT flag off host-side procedural macros.
+RUN target="$(rustc -vV | sed -n 's/^host: //p')" \
+    && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target "$target" \
+    && cp "target/$target/release/push" /push \
+    && ! readelf -l /push | grep -q INTERP \
     && mkdir -m 700 /data
 
 FROM scratch
 LABEL org.opencontainers.image.source="https://github.com/saoci/push" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=build --chown=65532:65532 /data /data
-COPY --from=build /build/backend/target/release/push /push
+COPY --from=build /push /push
 USER 65532:65532
 ENV DATA_DIR=/data
 EXPOSE 3000
