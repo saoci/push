@@ -2,7 +2,9 @@ import { useRef, useState } from "react"
 import {
   Badge,
   Button,
-  Checkbox,
+  Banner,
+  Empty,
+  Switch,
   Input,
   LayerCard,
   LayerDialog as Dialog,
@@ -11,7 +13,7 @@ import {
 } from "@cloudflare/kumo"
 import { ArrowsClockwise, PencilSimple, Plus, Trash, WebhooksLogo } from "@phosphor-icons/react"
 import { api, needsInbox, useRemote, reason, type Channel, type Hook, type Content } from "../api"
-import { Alert, ChannelName } from "../components/Common"
+import { Disclosure, Alert, ChannelName } from "../components/Common"
 import { MessageBody } from "../components/MessageBody"
 import { PanelLoading } from "../components/Loading"
 import { OneTimeKey } from "../components/Secrets"
@@ -195,10 +197,12 @@ export default function Webhooks({ channels, persist, revision, refresh }: Props
             </div>
           )}
           {items.length === 0 && (
-            <div className="empty">
-              <WebhooksLogo size={28} />
-              {search ? "没有匹配的接口" : "接收 JSON 事件，提取字段并转发到指定通道或群组。"}
-            </div>
+            <Empty
+              size="sm"
+              icon={<WebhooksLogo size={28} />}
+              title={search ? "没有匹配的接口" : "暂无 Webhook"}
+              description={search ? undefined : "接收 JSON 事件，提取字段并转发到指定通道或群组。"}
+            />
           )}
           {items.map((h) => (
             <div key={h.id} className="channel-row">
@@ -277,11 +281,17 @@ export default function Webhooks({ channels, persist, revision, refresh }: Props
                 }}
               />
               {replacement && (
-                <div className="inline-item wrap-items" role="alert">
-                  <span>套用「{replacement.label}」将替换字段提取、消息模板和示例事件。</span>
-                  <Button type="button" onClick={() => apply(replacement)}>套用预设</Button>
-                  <Button type="button" variant="ghost" onClick={() => propose(undefined)}>保留原内容</Button>
-                </div>
+                <Banner
+                  variant="alert"
+                  role="alert"
+                  description={
+                    <div className="inline-item wrap-items">
+                      <span>套用「{replacement.label}」将替换字段提取、消息模板和示例事件。</span>
+                      <Button onClick={() => apply(replacement)}>套用预设</Button>
+                      <Button variant="ghost" onClick={() => propose(undefined)}>保留原内容</Button>
+                    </div>
+                  }
+                />
               )}
               <Input
                 name="name"
@@ -319,15 +329,14 @@ export default function Webhooks({ channels, persist, revision, refresh }: Props
                 description="支持点分路径、数组下标和 JSON Pointer。alerts.# 取长度，alerts.#.status 提取各项状态。"
                 defaultValue={pretty(preset?.fields ?? current?.fields)}
               />
-              <details className="extra">
-                <summary>条件筛选和可选字段示例</summary>
+              <Disclosure title="条件筛选和可选字段示例">
                 <div className="fields">
                   <p><code>alerts.#(status=="firing").name</code> 取首个匹配名称。条件后再加一个 # 则取所有匹配项。</p>
                   <p><code>alerts.#(name%"api-*")#.name</code> 用 * 匹配任意长度，? 匹配单个字符。</p>
                   <p><code>{JSON.stringify({ path: "alerts.#.name", join: "、" })}</code> 可把数组合并为一行。</p>
                   <p><code>{JSON.stringify({ path: "owner", default: "未分配" })}</code> 为缺失字段设置默认值，使用 <code>optional</code> 并设为 true 则留空。</p>
                 </div>
-              </details>
+              </Disclosure>
               <Textarea
                 label="消息模板"
                 required
@@ -337,8 +346,7 @@ export default function Webhooks({ channels, persist, revision, refresh }: Props
                 defaultValue={pretty(preset?.template ?? current?.template)}
               />
               {!persist && <p className="muted">未开启消息记录。请选择外部通道，模板中不要启用异步发送。</p>}
-              <details className="extra">
-                <summary>用示例 JSON 预览消息</summary>
+              <Disclosure title="用示例 JSON 预览消息" keepMounted>
                 <div className="fields">
                   <Textarea
                     label="示例事件"
@@ -359,8 +367,8 @@ export default function Webhooks({ channels, persist, revision, refresh }: Props
                   </div>
                   {preview && <MessageBody message={preview} />}
                 </div>
-              </details>
-              <Checkbox label="启用接口" checked={enabled} onCheckedChange={enable} />
+              </Disclosure>
+              <Switch label="启用接口" checked={enabled} onCheckedChange={enable} />
               <Alert text={problem} />
             </form>
           </Dialog.Body>

@@ -163,6 +163,7 @@ pub async fn throttle(State(app): State<Shared>, req: Request, next: Next) -> Re
     {
         (2, app.runtime.rpm.load(Ordering::Relaxed))
     } else if path == "/api/auth/github"
+        || path == "/api/site" && req.method() == "GET"
         || path.starts_with("/api/register_client/")
         || path.starts_with("/api/message/status/")
         || path.starts_with("/message/")

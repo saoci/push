@@ -1,5 +1,39 @@
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::Url;
+
+// Only these two fields are public. General settings stay behind admin authentication.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteInfo {
+    pub name: String,
+    pub logo: String,
+}
+
+// The console rasterizes uploads locally. Only accept small, decodable PNGs, never
+// remote URLs or active markup, since the logo is also embedded on public pages.
+fn validate_logo(logo: &str) -> Result<()> {
+    if logo.is_empty() {
+        return Ok(());
+    }
+    let bad_logo = || invalid("Logo 必须是宽高不超过 96 像素的 PNG 图片");
+    let encoded = logo
+        .strip_prefix("data:image/png;base64,")
+        .ok_or_else(bad_logo)?;
+    let bytes = STANDARD.decode(encoded).map_err(|_| bad_logo())?;
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_limits(png::Limits { bytes: 1024 * 1024 });
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    let mut reader = decoder.read_info().map_err(|_| bad_logo())?;
+    let info = reader.info();
+    if info.width > 96 || info.height > 96 || info.animation_control.is_some() {
+        return Err(bad_logo());
+    }
+    let mut buffer = vec![0; reader.output_buffer_size().ok_or_else(bad_logo)?];
+    reader.next_frame(&mut buffer).map_err(|_| bad_logo())?;
+    reader.finish().map_err(|_| bad_logo())
+}
 
 pub struct GithubBinding {
     pub origin: String,
@@ -54,6 +88,39 @@ pub(super) fn read_settings(db: &sql::Connection) -> Result<Settings> {
 }
 
 impl Db {
+    pub async fn site(&self) -> Result<SiteInfo> {
+        self.run(|db| {
+            Ok(
+                db.query_row("SELECT name,logo FROM site WHERE id=1", [], |r| {
+                    Ok(SiteInfo {
+                        name: r.get(0)?,
+                        logo: r.get(1)?,
+                    })
+                })?,
+            )
+        })
+        .await
+    }
+
+    pub async fn update_site(&self, mut info: SiteInfo) -> Result<SiteInfo> {
+        info.name = info.name.trim().to_owned();
+        if info.name.is_empty()
+            || info.name.chars().count() > 32
+            || info.name.contains(char::is_control)
+        {
+            return Err(invalid("网站名称应为 1 至 32 个字符，不能含换行或控制字符"));
+        }
+        validate_logo(&info.logo)?;
+        self.run(move |db| {
+            db.execute(
+                "UPDATE site SET name=?1,logo=?2 WHERE id=1",
+                params![info.name, info.logo],
+            )?;
+            Ok(info)
+        })
+        .await
+    }
+
     pub async fn login_methods(&self, admin: bool) -> Result<LoginMethods> {
         self.run(move |db| {
             Ok(db

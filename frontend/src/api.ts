@@ -42,6 +42,10 @@ export interface Config {
     headers?: { name: string }[]
   } | null
 }
+export interface SiteInfo {
+  name: string
+  logo: string
+}
 export interface Settings {
   persist: boolean
   share: boolean

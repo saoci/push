@@ -1,13 +1,14 @@
 import { useState } from "react"
-import { Button, Checkbox, Input, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
+import { Button, Switch, Input, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
 import { api, reason, useRemote, type Channel, type Settings as Preferences } from "../api"
-import { Alert } from "../components/Common"
+import { Alert, notify } from "../components/Common"
 import { GithubSettings } from "../components/GithubSettings"
 import { PanelLoading } from "../components/Loading"
 import { OneTimeKey } from "../components/Secrets"
 import { ShareLifetime } from "../components/Sharing"
 import { TokenManager } from "../components/TokenManager"
 import { Backup } from "../components/Backup"
+import { SiteSettings } from "../components/SiteSettings"
 
 interface Props {
   channels: Channel[]
@@ -21,7 +22,6 @@ export default function Settings({ channels, revision, refresh, preferences, nee
   const { data, error, loading } = preferences
   const [changes, change] = useState<Partial<Preferences>>({})
   const [problem, setError] = useState("")
-  const [saved, done] = useState(false)
   const [busy, working] = useState(false)
   const [confirm, ask] = useState(false)
   const [pending, prepare] = useState<Preferences>()
@@ -30,18 +30,16 @@ export default function Settings({ channels, revision, refresh, preferences, nee
   const cfg = { ...data, ...changes }
   function update(v: Partial<Preferences>) {
     change((prev) => ({ ...prev, ...v }))
-    done(false)
     setError("")
   }
   async function submit(next: Preferences) {
     working(true)
     setError("")
-    done(false)
     try {
       const value = await api<Preferences>("settings", "PUT", next)
       change(value)
       setHours(undefined)
-      done(true)
+      notify("设置已保存")
       refresh()
       ask(false)
     } catch (e) {
@@ -71,6 +69,7 @@ export default function Settings({ channels, revision, refresh, preferences, nee
   }
   return (
     <>
+      <SiteSettings />
       <LayerCard className="guide-panel">
         <PushToken revision={revision} refresh={refresh} />
       </LayerCard>
@@ -84,9 +83,8 @@ export default function Settings({ channels, revision, refresh, preferences, nee
             e.preventDefault()
             check(e.currentTarget)
           }}
-          onChange={() => done(false)}
         >
-          <Checkbox
+          <Switch
             label="保存消息记录"
             checked={cfg.persist}
             disabled={cfg.persist && needsHistory}
@@ -97,7 +95,7 @@ export default function Settings({ channels, revision, refresh, preferences, nee
               ? "默认通道使用本地收件箱。要关闭记录保存，请先在「推送通道」设置不含收件箱的默认通道。"
               : "关闭后保留已有记录，新消息只能同步外发，无法使用本地收件箱、队列、幂等键和状态查询。"}
           </p>
-          <Checkbox
+          <Switch
             label="允许通过分享链接查看消息"
             checked={cfg.share}
             disabled={!cfg.persist}
@@ -164,11 +162,6 @@ export default function Settings({ channels, revision, refresh, preferences, nee
             <Button variant="primary" type="submit" loading={busy}>
               保存设置
             </Button>
-            {saved && (
-              <span role="status" className="muted">
-                已保存
-              </span>
-            )}
           </div>
         </form>
       </LayerCard>

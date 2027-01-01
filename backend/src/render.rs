@@ -52,7 +52,13 @@ pub fn content(body: &Body) -> String {
     html
 }
 
-pub fn page(body: &Body) -> String {
+pub fn page(body: &Body, site: &crate::store::SiteInfo) -> String {
+    let name = escape(&site.name);
+    let logo = if site.logo.is_empty() {
+        "/push.svg"
+    } else {
+        &site.logo
+    };
     let title = if body.title.is_empty() {
         "消息详情".to_string()
     } else {
@@ -61,8 +67,9 @@ pub fn page(body: &Body) -> String {
     let html = content(body);
     format!(
         r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>{title} · Push</title>
-<style>body{{margin:0 auto;padding:36px 20px;max-width:760px;overflow-wrap:anywhere;font:16px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#1c2024}}header{{color:#d45c00;font-weight:600}}h1{{font-size:26px}}pre,code{{background:#f5f6f8;border-radius:6px}}pre{{overflow:auto;padding:16px}}table{{display:block;overflow-x:auto;border-collapse:collapse}}th,td{{padding:5px 10px;border:1px solid #ddd}}blockquote{{border-left:3px solid #ddd;margin-left:0;padding-left:16px}}a{{color:#125bd4}}</style></head><body><header>Push</header><main><h1>{title}</h1>{html}</main></body></html>"#
+<meta name="robots" content="noindex,nofollow"><title>{title} · {name}</title>
+<link rel="icon" href="{logo}">
+<style>body{{margin:0 auto;padding:36px 20px;max-width:760px;overflow-wrap:anywhere;font:16px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#1c2024}}header{{padding-left:34px;background:url("{logo}") no-repeat left center/26px 26px;font-weight:600}}h1{{font-size:26px}}pre,code{{background:#f5f6f8;border-radius:6px}}pre{{overflow:auto;padding:16px}}table{{display:block;overflow-x:auto;border-collapse:collapse}}th,td{{padding:5px 10px;border:1px solid #ddd}}blockquote{{border-left:3px solid #ddd;margin-left:0;padding-left:16px}}a{{color:#125bd4}}</style></head><body><header>{name}</header><main><h1>{title}</h1>{html}</main></body></html>"#
     )
 }
 

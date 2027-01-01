@@ -1,7 +1,7 @@
 import { type CSSProperties, type ReactNode, useEffect } from "react"
 import { Button, Sidebar, useSidebar } from "@cloudflare/kumo"
 import { Clock, Code, Gear, House, List, SignOut, Stack, WebhooksLogo } from "@phosphor-icons/react"
-import { Brand } from "./Common"
+import { Brand } from "./Brand"
 
 export const pages = [
   { title: "概览", icon: House, hash: "#overview" },

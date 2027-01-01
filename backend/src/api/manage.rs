@@ -1,5 +1,19 @@
 use super::*;
-use crate::{auth, store::Settings};
+use crate::{
+    auth,
+    store::{Settings, SiteInfo},
+};
+
+pub async fn site(State(app): State<Shared>) -> Result<Json<SiteInfo>> {
+    Ok(Json(app.db.site().await?))
+}
+
+pub async fn update_site(
+    State(app): State<Shared>,
+    Json(info): Json<SiteInfo>,
+) -> Result<Json<SiteInfo>> {
+    Ok(Json(app.db.update_site(info).await?))
+}
 
 pub async fn token(
     State(app): State<Shared>,

@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { PanelLoading, SessionLoading } from "./components/Loading"
-import { Button, Input, LayerCard, KumoLocaleProvider, useSidebar } from "@cloudflare/kumo"
-import { ArrowClockwise, GithubLogo, PaperPlaneTilt, X } from "@phosphor-icons/react"
+import { Banner, Button, LayerCard, KumoLocaleProvider, RefreshButton, Toasty, useSidebar } from "@cloudflare/kumo"
+import { GithubLogo, PaperPlaneTilt, X } from "@phosphor-icons/react"
 import { Navigation, NavigationProvider, NavigationToggle, pages } from "./components/Navigation"
 import {
   api,
@@ -17,13 +17,15 @@ import {
   type Session,
   type Settings as Preferences,
 } from "./api"
-import { Alert, Brand, statusLabels } from "./components/Common"
+import { SecretField } from "./components/Secrets"
+import { Alert, notify, statusLabels, toasts } from "./components/Common"
+import { Brand, SiteProvider } from "./components/Brand"
 import { Composer } from "./components/Composer"
 import { Trend } from "./components/Trend"
 import { useLive } from "./hooks/useLive"
-import { Messages } from "./pages/Messages"
 import "./styles.css"
 
+const Messages = lazy(() => import("./pages/Messages"))
 const Channels = lazy(() => import("./pages/Channels"))
 const Settings = lazy(() => import("./pages/Settings"))
 const Webhooks = lazy(() => import("./pages/Webhooks"))
@@ -68,12 +70,25 @@ function Console({
   const persist = preferences.data?.persist ?? true
   const usable = persist ? channels : channels.filter((c) => !needsInbox(c, channels))
   const [draft, compose] = useState<Draft | null>(null)
-  const [report, show] = useState<Report | null>(null)
+  const [report, setReport] = useState<Report | null>(null)
   const [logoutError, setLogoutError] = useState("")
   const [exiting, setExiting] = useState(false)
   const selected = usable.find((c) => c.is_default)
-  const failures = report?.results.filter((r) => r.status === "failed") ?? []
-  const active = report?.results.some((r) => r.status === "queued" || r.status === "pending")
+  const unconfirmed = report?.results.filter((r) => r.status !== "success") ?? []
+
+  function show(result: Report | null, fromTemplate = false) {
+    if (!result || !result.success) {
+      setReport(result)
+      return
+    }
+    setReport(null)
+    const queued = result.results.some((r) => r.status === "queued" || r.status === "pending")
+    const detail = result.replayed ? "已找到原批次，未重复发送。" : queued ? "可在消息记录中查看投递结果。" : ""
+    notify(
+      queued ? "消息已受理" : "已成功发送到 " + result.results.length + " 个目标",
+      fromTemplate ? detail + "原草稿已保留。" : detail || undefined,
+    )
+  }
 
   useEffect(() => {
     function onHash() {
@@ -131,11 +146,9 @@ function Console({
         <header>
           <NavigationToggle />
           <h1>{pages[page].title}</h1>
-          <Button
+          <RefreshButton
             title="刷新"
-            shape="square"
             aria-label="刷新"
-            icon={ArrowClockwise}
             loading={loading}
             onClick={refresh}
           />
@@ -153,45 +166,34 @@ function Console({
           <Alert text="当前默认通道需要本地收件箱，请修改默认通道或开启消息记录。" />
         )}
         {report && (
-          <div role="status" className={"notice " + (report.success ? "positive" : "negative")}>
-            <div>
-              {report.replayed && "已找到原批次，未重复发送。"}
-              {active
-                ? "消息已受理，可在消息记录中查看投递结果"
-                : report.success
-                  ? "已成功发送到 " + report.results.length + " 个目标"
-                  : "成功 " +
-                    (report.results.length - failures.length) +
-                    " 个，未确认成功 " +
-                    failures.length +
-                    " 个"}
-              {failures.map((msg, index) => (
-                <p key={msg.id || index}>
-                  {msg.channel}{msg.to && " · " + msg.to} · {statusLabels[msg.failure_kind ?? msg.status]} · {msg.error}
-                </p>
-              ))}
-            </div>
-            <Button
-              variant="ghost"
-              shape="square"
-              aria-label="关闭通知"
-              icon={X}
-              onClick={() => show(null)}
-            />
-          </div>
+          <Banner
+            role="alert"
+            variant="error"
+            title={"成功 " + (report.results.length - unconfirmed.length) + " 个，未确认成功 " + unconfirmed.length + " 个"}
+            description={
+              <div className="problem">
+                {report.replayed && "已找到原批次，未重复发送。"}
+                {unconfirmed.map((msg, index) => (
+                  <p key={msg.id || index}>
+                    {msg.channel}{msg.to && " · " + msg.to} · {statusLabels[msg.failure_kind ?? msg.status]}
+                    {msg.error && " · " + msg.error}
+                  </p>
+                ))}
+              </div>
+            }
+            action={<Button variant="ghost" shape="square" aria-label="关闭通知" icon={X} onClick={() => show(null)} />}
+          />
         )}
-        {page === 0 && (
-          <>
-            <Trend revision={recordsVersion} />
+        {page === 0 && <Trend revision={recordsVersion} />}
+        <Suspense fallback={<PanelLoading label={page === 0 ? "正在加载最近消息" : "正在加载" + pages[page].title} />}>
+          {page === 0 && (
             <Messages
               {...historyProps}
               more={() => {
                 location.hash = "#messages"
               }}
             />
-          </>
-        )}
-        <Suspense fallback={<PanelLoading label={"正在加载" + pages[page].title} />}>
+          )}
           {page === 1 &&
             (loading && !channels.length ? (
               <PanelLoading label="正在加载通道" />
@@ -224,8 +226,8 @@ function Console({
         channels={usable}
         persist={persist}
         onClose={() => compose(null)}
-        onSent={(r) => {
-          show(r)
+        onSent={(r, fromTemplate) => {
+          show(r, fromTemplate)
           refresh()
           window.scrollTo(0, 0)
         }}
@@ -317,11 +319,10 @@ function Login({
           {data?.token_login && (
             <>
               <input hidden readOnly value="admin" autoComplete="username" />
-              <Input
+              <SecretField
                 name="key"
                 label="管理令牌"
                 required
-                type="password"
                 autoComplete="current-password"
                 placeholder="输入管理令牌"
               />
@@ -369,6 +370,10 @@ createRoot(document.getElementById("root")!).render(
       layerDialog: { cancel: "取消", close: "关闭" },
     }}
   >
-    <App />
+    <Toasty toastManager={toasts}>
+      <SiteProvider>
+        <App />
+      </SiteProvider>
+    </Toasty>
   </KumoLocaleProvider>,
 )

@@ -1,9 +1,9 @@
 import { useState } from "react"
-import { Button, Input, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
+import { Banner, Button, ButtonGroup, Input, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
 import { DownloadSimple, UploadSimple } from "@phosphor-icons/react"
 import { api, reason } from "../api"
-import { Alert } from "./Common"
-import { CopyValue } from "./Secrets"
+import { Alert, Disclosure, notify } from "./Common"
+import { CopyValue, SecretField } from "./Secrets"
 
 interface Envelope {
   header: { format: string; version: number }
@@ -59,10 +59,9 @@ function Contents({ summary }: { summary: Summary }) {
   return (
     <>
       {kinds.map(([label, list]) => (
-        <details key={label} className="extra">
-          <summary>{label} · {list.length}</summary>
+        <Disclosure key={label} title={label + " · " + list.length}>
           <p>{list.join("、") || "无"}</p>
-        </details>
+        </Disclosure>
       ))}
       <p>本机默认通道仍为「{summary.default_channel}」。固定目标按备份中的关联恢复。</p>
       {summary.follows_default.length > 0 && (
@@ -87,7 +86,6 @@ export function Backup({ refresh }: { refresh: () => void }) {
   const [review, show] = useState<Review>()
   const [busy, wait] = useState(false)
   const [problem, warn] = useState("")
-  const [notice, notify] = useState("")
   const exporting = mode === "export"
   const showingKeys = !!review?.imported && review.keys.length > 0
   function forget() {
@@ -101,7 +99,6 @@ export function Backup({ refresh }: { refresh: () => void }) {
     display(next)
     show(undefined)
     warn("")
-    if (next) notify("")
   }
   async function prepare() {
     if (busy || review) return
@@ -112,7 +109,7 @@ export function Backup({ refresh }: { refresh: () => void }) {
         if (passphrase !== repeat) throw new Error("两次输入的口令不一致")
         download(await api<Envelope>("backup/export", "POST", { passphrase }))
         reset()
-        notify("已生成加密备份，请确认文件已下载并妥善保管口令。")
+        notify("已生成加密备份", "请确认文件已下载并妥善保管口令。")
       } else {
         if (!file) throw new Error("请选择备份文件")
         const envelope = await readBackup(file)
@@ -139,7 +136,6 @@ export function Backup({ refresh }: { refresh: () => void }) {
       })
       show(result)
       forget()
-      notify("已完成配置导入。原有通道和默认设置保持不变。")
       refresh()
     } catch (e) {
       warn(reason(e))
@@ -154,11 +150,10 @@ export function Backup({ refresh }: { refresh: () => void }) {
       <p className="muted">
         加密备份包含通道凭据、群组成员、Webhook 规则和消息模板。登录信息、推送令牌、原接口密钥和消息记录不随配置迁移。
       </p>
-      <div className="inline-item wrap-items">
+      <ButtonGroup aria-label="配置备份操作">
         <Button icon={DownloadSimple} onClick={() => reset("export")}>导出备份</Button>
         <Button icon={UploadSimple} onClick={() => reset("import")}>导入备份</Button>
-      </div>
-      {notice && <p role="status">{notice}</p>}
+      </ButtonGroup>
       <Dialog.Root
         open={!!mode}
         onOpenChange={(open) => !open && reset()}
@@ -173,7 +168,7 @@ export function Backup({ refresh }: { refresh: () => void }) {
               <div className="fields">
                 {review.imported ? (
                   <>
-                    <p role="status">{notice}</p>
+                    <Banner role="status" description="已完成配置导入。原有通道和默认设置保持不变。" />
                     {showingKeys && (
                       <p>请先保存以下新地址。密钥只显示一次，请同步更新外部系统中的调用地址。</p>
                     )}
@@ -215,8 +210,7 @@ export function Backup({ refresh }: { refresh: () => void }) {
                     onChange={(e) => choose(e.target.files?.[0])}
                   />
                 )}
-                <Input
-                  type="password"
+                <SecretField
                   label="备份口令"
                   autoComplete={exporting ? "new-password" : "off"}
                   required
@@ -227,8 +221,7 @@ export function Backup({ refresh }: { refresh: () => void }) {
                   description={exporting ? "至少 12 个字符，最多 1024 字节。" : "使用导出时设置的口令。"}
                 />
                 {exporting && (
-                  <Input
-                    type="password"
+                  <SecretField
                     label="再次输入口令"
                     autoComplete="new-password"
                     required

@@ -1,6 +1,7 @@
 import { act, useState, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, test } from "vitest"
+import { Toasty } from "@cloudflare/kumo"
 import type { Channel, Hook, Member, Message } from "../src/api"
 import { GroupFields, ChannelFields, channelValues } from "../src/components/ChannelFields"
 import { HistoryFilters, appendFilters, emptyFilters } from "../src/components/HistoryFilters"
@@ -8,7 +9,12 @@ import { messageFields } from "../src/components/MessageTemplates"
 import { Composer, PendingSend } from "../src/components/Composer"
 import { ShareLifetime, Sharing } from "../src/components/Sharing"
 import { Backup } from "../src/components/Backup"
+import { Brand, SiteContext } from "../src/components/Brand"
+import { notify, toasts } from "../src/components/Common"
+import { SiteSettings } from "../src/components/SiteSettings"
+import { SecretField } from "../src/components/Secrets"
 import { BatchDialog, BatchState } from "../src/components/BatchDetails"
+import { trendSeries } from "../src/components/Trend"
 import { hookPresets, sampleFor } from "../src/pages/hookPresets"
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -43,6 +49,61 @@ async function changeInput(input: HTMLInputElement, value: string) {
   })
 }
 
+test("通知使用 Kumo 默认样式，标题与说明只出现一次", async () => {
+  await mount(<Toasty toastManager={toasts}><div /></Toasty>)
+  await act(() => notify("消息已受理", "可在消息记录中查看投递结果。"))
+  const notices = document.querySelectorAll("[data-toast-title]")
+  expect(notices).toHaveLength(1)
+  expect(notices[0].textContent).toBe("消息已受理")
+  expect(document.querySelector("[data-toast-description]")!.textContent).toBe("可在消息记录中查看投递结果。")
+  expect(document.querySelector("[data-toast-icon]")).toBeNull()
+})
+
+test("网站名称预览和恢复默认仅变更待保存的内容", async () => {
+  const site = { name: "测试站", logo: "data:image/png;base64,AA==" }
+  await mount(
+    <SiteContext.Provider value={{ site, error: "", saved: () => {} }}>
+      <Brand />
+      <SiteSettings />
+    </SiteContext.Provider>,
+  )
+  const name = container.querySelector<HTMLInputElement>('input:not([type="file"])')!
+  const preview = container.querySelector('[aria-label="网站标识预览"]')!
+  const save = container.querySelector<HTMLButtonElement>('button[type="submit"]')!
+  expect(save.disabled).toBe(true)
+  await changeInput(name, "新站")
+  expect(preview.textContent).toContain("新站")
+  expect(save.disabled).toBe(false)
+  const button = (text: string) => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === text)!
+  await act(() => button("恢复默认 Logo").click())
+  expect(preview.querySelector("img")!.getAttribute("src")).toBe("/push.svg")
+  expect(name.value).toBe("新站")
+  await act(() => button("恢复默认").click())
+  expect(name.value).toBe("Push")
+  expect(container.firstElementChild!.textContent).toBe("测试站")
+  expect(container.firstElementChild!.querySelector("img")!.getAttribute("src")).toBe(site.logo)
+})
+
+test("密钥输入默认遮挡，显示与隐藏不提交表单也不改变凭据", async () => {
+  let submitted = false
+  await mount(
+    <form onSubmit={(e) => { e.preventDefault(); submitted = true }}>
+      <SecretField label="管理令牌" required name="key" />
+    </form>,
+  )
+  const form = container.querySelector("form")!
+  const key = form.querySelector<HTMLInputElement>('input[name="key"]')!
+  expect(key.validity.valueMissing).toBe(true)
+  await changeInput(key, "test-credential")
+  expect(key.type).toBe("password")
+  await act(() => form.querySelector<HTMLButtonElement>('button[aria-label="显示管理令牌"]')!.click())
+  expect(key.type).toBe("text")
+  await act(() => form.querySelector<HTMLButtonElement>('button[aria-label="隐藏管理令牌"]')!.click())
+  expect(key.type).toBe("password")
+  expect(new FormData(form).get("key")).toBe("test-credential")
+  expect(submitted).toBe(false)
+})
+
 test("同一个通道的两个群组成员可以分别排序和删除", async () => {
   function Rule() {
     const [members, set] = useState<Member[]>([{ id: 3, to: "first" }, { id: 3, to: "second" }])
@@ -72,6 +133,18 @@ test("编辑隐藏的 HTTP 凭据时保留方法、头名称和数字成功值",
     auth: { kind: "bearer", token: "" },
     headers: [{ name: "X-App", value: "" }],
   })
+  const panel = Array.from(form.querySelectorAll("button")).find((b) => b.textContent === "请求方法、认证和请求头")!
+  await act(() => panel.click())
+  await changeInput(form.querySelector<HTMLInputElement>('[name="httpBearer"]')!, "new-key")
+  await changeInput(form.querySelector<HTMLInputElement>('[name="httpHeaderValue"]')!, "new-value")
+  await act(() => panel.click())
+  expect(panel.getAttribute("aria-expanded")).toBe("false")
+  expect(channelValues(form, "webhook", [], true).config.http).toEqual({
+    ...http,
+    auth: { kind: "bearer", token: "new-key" },
+    headers: [{ name: "X-App", value: "new-value" }],
+  })
+  await act(() => panel.click())
   const remove = container.querySelector<HTMLButtonElement>('button[aria-label="移除请求头 1"]')!
   await act(() => remove.click())
   expect(channelValues(form, "webhook", [], true).config.http?.headers).toEqual([])
@@ -100,6 +173,38 @@ test("通道、接收人、结束日期均进入筛选参数，按当地次日�
   expect(result.get("recipient")).toBe("运维+1")
   expect(result.get("from")).toBe(String(new Date(2026, 2, 7).getTime() / 1000))
   expect(result.get("until")).toBe(String(new Date(2026, 2, 9).getTime() / 1000))
+})
+
+test("日期筛选保留单侧边界，清除后不再限制时间", () => {
+  const day = "2026-12-31"
+  const params = (start: string, end: string) => {
+    const query = new URLSearchParams()
+    appendFilters(query, { ...emptyFilters, start, end })
+    return Object.fromEntries(query)
+  }
+  expect(params("", day)).toEqual({ until: String(new Date(2027, 0, 1).getTime() / 1000) })
+  expect(params(day, "")).toEqual({ from: String(new Date(2026, 11, 31).getTime() / 1000) })
+  expect(params("", "")).toEqual({})
+})
+
+test("推送趋势按各日的起始时间绘制，保留零值和未完成的投递", () => {
+  const dates = [
+    new Date("2026-03-08T00:00:00-08:00"),
+    new Date("2026-03-09T00:00:00-07:00"),
+    new Date("2026-03-10T00:00:00-07:00"),
+  ]
+  const stats = [
+    { total: 8, success: 5, failed: 1 },
+    { total: 0, success: 0, failed: 0 },
+  ]
+  const [first, second] = dates.map((d) => d.getTime())
+  const series = trendSeries(dates, stats)
+  expect(series).toMatchObject([
+    { name: "推送总量", data: [[first, 8], [second, 0]] },
+    { name: "成功", data: [[first, 5], [second, 0]] },
+    { name: "失败", data: [[first, 1], [second, 0]] },
+  ])
+  expect(trendSeries(dates, stats, "failed")).toEqual([series[2]])
 })
 
 test("发件模板不保留草稿的路由、收件人或排队选项", () => {
@@ -185,10 +290,18 @@ test("重新编辑带接收人的消息时显示接收人，停用记录时异�
   const draft = { ...messageFields({ content: "hello" }), channels: [channel.name], to: "guest" }
   await mount(<Composer draft={draft} channels={[channel]} persist={false} onClose={() => {}} onSent={() => {}} />)
   const form = document.querySelector<HTMLFormElement>("form#send")!
-  expect(form.querySelector("details")!.open).toBe(true)
-  expect(form.querySelector('input[value="guest"]')).toBeTruthy()
+  const trigger = Array.from(form.querySelectorAll("button")).find((b) => b.textContent === "摘要、链接与接收人")!
+  expect(trigger.getAttribute("aria-expanded")).toBe("true")
+  const recipient = form.querySelector<HTMLInputElement>('input[value="guest"]')!
+  expect(recipient.closest("[hidden]")).toBeNull()
+  await act(() => trigger.click())
+  expect(trigger.getAttribute("aria-expanded")).toBe("false")
+  await act(() => trigger.click())
+  expect(form.querySelector<HTMLInputElement>('input[value="guest"]')!.value).toBe("guest")
   expect(form.textContent).toContain("未保存记录，仅支持同步外发")
-  expect(form.querySelectorAll('input[type="checkbox"]:disabled')).toHaveLength(1)
+  const queued = form.querySelector('[role="switch"][aria-label="异步发送"]')!
+  expect(queued.matches(':disabled, [aria-disabled="true"]')).toBe(true)
+  expect(queued.getAttribute("aria-checked")).toBe("false")
 })
 
 test("草稿回执丢失后穿插发送模板，原草稿仍复用之前的键", () => {

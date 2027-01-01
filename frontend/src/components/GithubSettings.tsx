@@ -1,9 +1,9 @@
 import { useState } from "react"
-import { Button, Checkbox, Input, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
-import { ArrowSquareOut, GithubLogo } from "@phosphor-icons/react"
+import { Button, Input, Link, Switch, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
+import { GithubLogo } from "@phosphor-icons/react"
 import { api, reason, startGithub, useRemote, type LoginMethods } from "../api"
 import { Alert } from "./Common"
-import { CopyValue } from "./Secrets"
+import { CopyValue, SecretField } from "./Secrets"
 import { PanelLoading } from "./Loading"
 
 const callback = location.origin + "/api/auth/github/callback"
@@ -71,7 +71,7 @@ export function GithubSettings({ revision, refresh }: { revision: number; refres
             )}
           </p>
           <div className="fields settings">
-            <Checkbox
+            <Switch
               controlFirst
               label="允许密码登录（管理令牌）"
               checked={data.token_login}
@@ -113,14 +113,13 @@ export function GithubSettings({ revision, refresh }: { revision: number; refres
           >
             <p>
               在 GitHub{" "}
-              <a
-                className="text-action"
+              <Link
                 href="https://github.com/settings/applications/new"
                 target="_blank"
                 rel="noreferrer"
               >
-                创建 OAuth App <ArrowSquareOut aria-hidden size={14} className="external-icon" />
-              </a>
+                创建 OAuth App <Link.ExternalIcon />
+              </Link>
               ，Homepage URL 填写 <code>{location.origin}</code>，回调地址复制下方内容。
             </p>
             <CopyValue label="Authorization callback URL" value={callback} />
@@ -132,10 +131,9 @@ export function GithubSettings({ revision, refresh }: { revision: number; refres
                 maxLength={256}
                 autoComplete="off"
               />
-              <Input
+              <SecretField
                 name="client_secret"
                 label="Client Secret"
-                type="password"
                 required
                 maxLength={256}
                 autoComplete="new-password"

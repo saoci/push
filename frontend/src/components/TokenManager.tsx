@@ -1,8 +1,9 @@
 import { useState } from "react"
-import { Badge, Button, Checkbox, Input, LayerCard, LayerDialog as Dialog, Select } from "@cloudflare/kumo"
-import { ArrowClockwise, ArrowsClockwise, Key, PencilSimple, Plus, Trash } from "@phosphor-icons/react"
+import { Badge, Button, Checkbox, Empty, Input, LayerCard, LayerDialog as Dialog, RefreshButton, Select, Switch } from "@cloudflare/kumo"
+import { ArrowsClockwise, Key, PencilSimple, Plus, Trash } from "@phosphor-icons/react"
 import { api, reason, useRemote, type Channel } from "../api"
 import { Alert, ChannelName, timestamp } from "./Common"
+import { RowLoading } from "./Loading"
 import { OneTimeKey } from "./Secrets"
 
 interface Permissions {
@@ -101,12 +102,10 @@ export function TokenManager({ channels }: { channels: Channel[] }) {
         <LayerCard.Secondary className="panel-head wrap-items">
           <h2>应用令牌</h2>
           <div className="actions">
-            <Button
-              icon={ArrowClockwise}
+            <RefreshButton
               title="刷新使用记录"
               aria-label="刷新令牌使用记录"
               variant="ghost"
-              shape="square"
               loading={loading}
               disabled={busy}
               onClick={() => refresh((n) => n + 1)}
@@ -119,11 +118,14 @@ export function TokenManager({ channels }: { channels: Channel[] }) {
         <LayerCard.Primary className="flush">
           <Alert text={error} />
           {!data?.length && !error && (
-            <div className="channel-row">
-              <p className="muted">
-                {loading ? "正在加载应用令牌" : "为每个应用单独签发令牌，分别设置通道、权限、有效期和请求上限。"}
-              </p>
-            </div>
+            loading ? <RowLoading label="正在加载应用令牌" rows={1} /> : (
+              <Empty
+                size="sm"
+                icon={<Key size={24} />}
+                title="暂无应用令牌"
+                description="为每个应用单独签发令牌，分别设置通道、权限、有效期和请求上限。"
+              />
+            )
           )}
           {data?.map((token) => {
             const channel = channels.find((ch) => ch.id === token.channel_id)
@@ -257,7 +259,7 @@ export function TokenManager({ channels }: { channels: Channel[] }) {
                   defaultValue={active?.expires_at ? timestamp(active.expires_at).replace(" ", "T") : ""}
                   description="按当前设备时区填写，留空表示长期有效。"
                 />
-                <Checkbox
+                <Switch
                   label="启用令牌"
                   checked={policy.enabled}
                   onCheckedChange={(v) => setPolicy({ ...policy, enabled: v })}

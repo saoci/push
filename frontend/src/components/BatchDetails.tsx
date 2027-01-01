@@ -97,9 +97,9 @@ export function BatchDialog({ uuid, refresh, open, close, inspect, data, loading
                 </div>
                 <CopyValue label="批次 UUID" value={uuid} />
                 {first.retry_of && (
-                  <button className="text-action" disabled={busy} onClick={() => open(first.retry_of!)}>
+                  <Button variant="ghost" size="sm" className="text-action" disabled={busy} onClick={() => open(first.retry_of!)}>
                     查看原批次
-                  </button>
+                  </Button>
                 )}
                 {!!data.removed && (
                   <p className="muted">汇总包含 {data.removed} 条已删除记录，其中 {data.removed_failed} 条未确认成功。</p>
@@ -118,20 +118,22 @@ export function BatchDialog({ uuid, refresh, open, close, inspect, data, loading
                             }
                           />
                         )}
-                        <button
+                        <Button
+                          variant="ghost"
+                          size="sm"
                           disabled={busy}
                           className="text-action inline-item"
                           onClick={() => inspect(item)}
-                          title="查看消息详情"
+                          aria-label={"查看消息详情 " + item.channel + (item.to ? " · " + item.to : "")}
                         >
                           <ChannelName name={item.channel} kind={item.kind} />
                           {item.to && <span>· {item.to}</span>}
-                        </button>
+                        </Button>
                         <StatusBadge message={item} />
                         {item.retry_uuid && (
-                          <button disabled={busy} className="text-action" onClick={() => open(item.retry_uuid!)}>
+                          <Button variant="ghost" size="sm" disabled={busy} className="text-action" onClick={() => open(item.retry_uuid!)}>
                             查看重试批次
-                          </button>
+                          </Button>
                         )}
                       </div>
                       <DeliveryInfo message={item} />

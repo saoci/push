@@ -1,5 +1,5 @@
 import { LayerCard, Loader, SkeletonLine } from "@cloudflare/kumo"
-import { Brand } from "./Common"
+import { Brand } from "./Brand"
 
 function Line({ width = 100, height = 22 }: { width?: number; height?: number }) {
   return <SkeletonLine minWidth={width} maxWidth={width} blockHeight={height} />

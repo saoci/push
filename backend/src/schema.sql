@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS push_token (
   hash TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS site (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  name TEXT NOT NULL,
+  logo TEXT NOT NULL
+);
+INSERT OR IGNORE INTO site(id,name,logo) VALUES(1,'Push','');
+
 CREATE TABLE IF NOT EXISTS github_auth (
   id INTEGER PRIMARY KEY CHECK(id=1),
   origin TEXT NOT NULL,

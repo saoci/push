@@ -1,4 +1,5 @@
-import { Badge } from "@cloudflare/kumo"
+import { useState, type ReactNode } from "react"
+import { Badge, Banner, Collapsible, createKumoToastManager, Tooltip } from "@cloudflare/kumo"
 import { Envelope, PlugsConnected, Stack, Tray, WebhooksLogo } from "@phosphor-icons/react"
 import bark from "../logos/bark.png"
 import dingtalk from "../logos/dingtalk.svg"
@@ -82,21 +83,12 @@ const variants = {
   queued: "info",
 } as const
 
-export function Brand() {
-  return (
-    <div className="brand">
-      <img src="/push.svg" width={29} height={29} alt="" />
-      <span>Push</span>
-    </div>
-  )
-}
-
 export function ChannelName({ kind, name }: { kind: Kind; name?: string }) {
   return (
-    <span className="inline-item channel-name" title={name || types[kind]}>
+    <Tooltip content={name || types[kind]} render={<span className="inline-item channel-name" />}>
       <ChannelLogo kind={kind} />
       <span className="truncate-text">{name || types[kind]}</span>
-    </span>
+    </Tooltip>
   )
 }
 
@@ -112,11 +104,45 @@ export function StatusBadge({ message }: { message: Message }) {
 }
 
 export function Alert({ text }: { text: string }) {
-  return text ? (
-    <p role="alert" className="problem">
-      {text}
-    </p>
-  ) : null
+  return text ? <Banner role="alert" variant="error" description={text} className="problem" /> : null
+}
+
+export const toasts = createKumoToastManager()
+
+export function notify(title: string, description?: string) {
+  toasts.add({ title, description })
+}
+
+interface DisclosureProps {
+  title: string
+  children: ReactNode
+  className?: string
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  keepMounted?: boolean
+}
+
+export function Disclosure({ title, children, className, open, onOpenChange, keepMounted }: DisclosureProps) {
+  const [expanded, setExpanded] = useState(false)
+  const visible = open ?? expanded
+  const toggle = onOpenChange ?? setExpanded
+  return (
+    <Collapsible.Root open={visible} onOpenChange={toggle} className={className}>
+      <Collapsible.DefaultTrigger>{title}</Collapsible.DefaultTrigger>
+      <Collapsible.Panel
+        className="extra"
+        keepMounted={keepMounted}
+        onInvalidCapture={(event) => {
+          if (visible || !(event.target instanceof HTMLElement)) return
+          const field = event.target
+          toggle(true)
+          requestAnimationFrame(() => field.focus())
+        }}
+      >
+        {children}
+      </Collapsible.Panel>
+    </Collapsible.Root>
+  )
 }
 
 export function timestamp(seconds: number) {

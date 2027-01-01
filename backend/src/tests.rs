@@ -3,6 +3,7 @@ mod backup;
 mod channel_ops;
 mod github;
 mod hooks;
+mod site;
 use super::*;
 use axum::{
     body::{Body, to_bytes},

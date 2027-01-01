@@ -1,8 +1,8 @@
 import { useState } from "react"
-import { Button, Input, Select, Textarea } from "@cloudflare/kumo"
+import { Banner, Button, Empty, Input, Select, Textarea } from "@cloudflare/kumo"
 import { PencilSimple, Plus, Trash } from "@phosphor-icons/react"
 import { api, reason, useRemote, type Content, type Draft, type Format, type Report } from "../api"
-import { Alert } from "./Common"
+import { Alert, Disclosure, notify } from "./Common"
 import { MessageBody } from "./MessageBody"
 import { PanelLoading } from "./Loading"
 
@@ -41,11 +41,9 @@ export function MessageTemplates({ draft, queued, busy, lock, apply, send }: Pro
   const [values, change] = useState(new Map<string, string>())
   const [preview, display] = useState<Content>()
   const [problem, warn] = useState("")
-  const [notice, notify] = useState("")
 
   function reset() {
     warn("")
-    notify("")
     display(undefined)
     confirm(false)
   }
@@ -67,7 +65,6 @@ export function MessageTemplates({ draft, queued, busy, lock, apply, send }: Pro
     if (busy) return
     lock(true)
     warn("")
-    notify("")
     try {
       await task()
     } catch (e) {
@@ -105,11 +102,7 @@ export function MessageTemplates({ draft, queued, busy, lock, apply, send }: Pro
     display(message)
     if (action === "send") {
       const report = await send(messageFields(message))
-      if (report.results.some((item) => item.status === "pending" || item.status === "queued")) {
-        notify("模板消息已受理，可在消息记录中查看投递结果。原草稿已保留。")
-      } else if (report.success) {
-        notify(report.replayed ? "原批次已送达，未重复发送。原草稿已保留。" : "模板消息已发送，原草稿已保留。")
-      } else {
+      if (!report.success) {
         const failed = report.results.filter((m) => m.status === "failed")
         const hint = report.persisted ? "请先核对消息记录。" : "请先核对接收端。"
         warn(failed.map((m) => m.channel + " · " + m.error).join("，") + "。" + hint)
@@ -187,7 +180,7 @@ export function MessageTemplates({ draft, queued, busy, lock, apply, send }: Pro
 
   return (
     <div className="fields">
-      {!current && <p className="muted">还没有模板。可从当前草稿新建，只保存消息内容、格式和链接。</p>}
+      {!current && <Empty size="sm" title="暂无模板" description="可从当前草稿新建，只保存消息内容、格式和链接。" />}
       {current && (
         <Select<string>
           label="选择模板"
@@ -219,22 +212,27 @@ export function MessageTemplates({ draft, queued, busy, lock, apply, send }: Pro
         )}
       </div>
       {current && (removing ? (
-        <div role="alert" className="inline-item wrap-items">
-          <span>删除「{current.name}」后无法恢复。</span>
-          <Button type="button" variant="destructive" loading={busy} onClick={() => void run(remove)}>
-            确认删除
-          </Button>
-          <Button type="button" disabled={busy} onClick={() => confirm(false)}>取消</Button>
-        </div>
+        <Banner
+          role="alert"
+          variant="alert"
+          description={
+            <div className="inline-item wrap-items">
+              <span>删除「{current.name}」后无法恢复。</span>
+              <Button variant="destructive" loading={busy} onClick={() => void run(remove)}>
+                确认删除
+              </Button>
+              <Button disabled={busy} onClick={() => confirm(false)}>取消</Button>
+            </div>
+          }
+        />
       ) : (
         <>
-          <details className="extra">
-            <summary>查看模板原文</summary>
+          <Disclosure title="查看模板原文">
             <p className="body-text">
               {[current.template.title, current.template.description, current.template.content, current.template.url]
                 .filter(Boolean).join("\n")}
             </p>
-          </details>
+          </Disclosure>
           {current.variables.map((key) => (
             <Textarea
               key={key}
@@ -271,7 +269,6 @@ export function MessageTemplates({ draft, queued, busy, lock, apply, send }: Pro
           </div>
         </>
       ))}
-      {notice && <p role="status" className="notice positive">{notice}</p>}
       <Alert text={problem} />
     </div>
   )

@@ -132,6 +132,8 @@ websocat -H="Authorization: Bearer $WS_KEY" \
 
 ## 记录、统计与分享
 
+登录页可通过 `GET /api/site` 读取公开的网站名称 `name` 和图标 `logo`，默认值为 `{"name":"Push","logo":""}`。
+
 以下接口仅供管理员会话使用，需 `X-Push-Client: web` 和会话 Cookie。请求体为 JSON。时间均为 Unix 秒，日期区间包含起点 `from`，不包含终点 `until`。
 
 | 接口 | 说明 |
@@ -144,6 +146,7 @@ websocat -H="Authorization: Bearer $WS_KEY" \
 | `PUT /api/messages/{id}/share` | 分享已开启时，提交 `{"hours":24}` 生成新链接并立刻撤销旧链接，返回更新后的记录。仍在排队时返回 409，此时可撤销原链接。0 为长期，最大 87600。过期后 `share_url` 为空，访问原地址返回 404 |
 | `DELETE /api/messages/{id}/share` | 仅撤销此条记录的链接，返回 204 |
 | `GET /api/stats/channels?from=…&until=…` | 最多 32 天。按通道 ID 统计 `total`、`success`、`failed`、`average_ms` 和有计时数据的 `timed`，另返回整体前十个失败原因及次数。通道比例以成功数与失败数之和为分母 |
+| `PUT /api/site` | 管理员同时提交 `name`（去除首尾空白后 1 至 32 个字符）和 `logo`（宽高均不超过 96 像素的静态 PNG，格式为 `data:image/png;base64,...`，空字符串恢复默认图标）。控制台会在本地转换所选图片 |
 | `GET /api/settings`、`PUT /api/settings` | 读取或提交完整设置。`idempotency_hours` 可选 1 至 168，`share_hours` 为新分享链接的默认有效期，默认 0。两项均只影响新记录。旧客户端省略这两项时保留当前设置 |
 
 批次完全结束并开启记录保存后，管理员可以重试明确失败项。与令牌重试共用一次性入队标记。重复重试、已删除、配置版本不符、结果未知和部分送达等任一不合格项目都会阻止整次请求。旧记录若缺少管理员所需的通道和群组版本证明，请使用仍有效的原令牌接口或人工核对。
@@ -152,7 +155,7 @@ websocat -H="Authorization: Bearer $WS_KEY" \
 
 ## 控制台登录
 
-按[绑定步骤](../README.md#github-登录可选)配置 GitHub。控制台使用 `X-Push-Client: web`，管理接口还需有效的 `push_sid` 会话 Cookie。下表中的 `origin` 为浏览器的 `location.origin`，不含路径或末尾斜杠。POST 和 PUT 的请求体使用 JSON。
+按[绑定步骤](#github-登录可选)配置 GitHub。控制台使用 `X-Push-Client: web`，管理接口还需有效的 `push_sid` 会话 Cookie。下表中的 `origin` 为浏览器的 `location.origin`，不含路径或末尾斜杠。POST 和 PUT 的请求体使用 JSON。
 
 | 路径 | 用途 |
 | :--- | :--- |
@@ -166,6 +169,22 @@ websocat -H="Authorization: Bearer $WS_KEY" \
 在发起授权的浏览器中打开返回的 `url`。授权有效期为 10 分钟，服务重启后需要重新发起。服务端使用 [GitHub OAuth 授权码流程](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)和 PKCE，每次登录都核对 GitHub 数字 ID。授权失败或取消时，控制台显示提示。
 
 密码登录使用 `POST /api/session` 和 `Authorization: Bearer <ADMIN_TOKEN>`，关闭后返回 403。两种方式共用 12 小时会话，使用 `DELETE /api/session` 退出。推送接口仍使用独立的推送令牌。
+
+### GitHub 登录（可选）
+
+1. 用管理令牌登录，打开「设置 → GitHub 登录」。请使用日常访问的 HTTPS 地址。本机开发也可使用 HTTP 的 `127.0.0.1`、`localhost` 或 `[::1]`。
+2. [创建 GitHub OAuth App](https://github.com/settings/applications/new)。Homepage URL 填控制台地址，例如 `https://push.example.com`。Authorization callback URL 从设置页复制，例如 `https://push.example.com/api/auth/github/callback`。
+3. 在 GitHub 生成 Client Secret，把它和 Client ID 填回设置页。点击「前往 GitHub 绑定」，确认授权的账号。返回后核对账号名和数字 ID。
+
+只有这一个账号可通过 GitHub 管理控制台。登录时请使用绑定时的协议、域名和端口。服务端需能访问 `github.com` 和 `api.github.com`。反向代理应转发回调查询参数，并避免记录授权码。应用密钥保存在 SQLite 中，请保护数据目录和备份。Push 不保存 GitHub 访问令牌，也不请求仓库权限。
+
+建议先在隐私窗口试一次 GitHub 登录，再取消勾选「允许密码登录（管理令牌）」。关闭后，现有会话仍有效，新的 `ADMIN_TOKEN` 登录会被拒绝。解除绑定会删除本地应用凭据、结束 GitHub 会话并恢复管理令牌登录。推送令牌不受影响。
+
+**无法登录时**，在服务器上停止 Push，备份完整数据目录。使用有权写入该目录的账号执行以下命令，按实际路径替换 `./data`。重启后可使用 `admin.token` 中的原令牌登录。
+
+```sh
+sqlite3 ./data/push.db 'UPDATE github_auth SET token_login=1 WHERE id=1;'
+```
 
 ## 运行与数据
 

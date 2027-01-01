@@ -20,7 +20,7 @@ pub async fn preview(Json(input): Json<Input>) -> Result<Json<Value>> {
 
 pub async fn page(State(app): State<Shared>, Path(link): Path<String>) -> Result<Html<String>> {
     let msg = app.db.shared(link).await?;
-    Ok(Html(render::page(&msg.body)))
+    Ok(Html(render::page(&msg.body, &app.db.site().await?)))
 }
 
 pub async fn detail(State(app): State<Shared>, Path(id): Path<i64>) -> Result<Json<Message>> {

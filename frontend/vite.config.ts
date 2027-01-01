@@ -41,6 +41,7 @@ export default defineConfig({
           groups: [
             { name: "react", test: /node_modules\/(react|react-dom|scheduler)\// },
             { name: "controls", test: /node_modules\/(@base-ui|@floating-ui)\// },
+            { name: "zrender", test: /node_modules\/zrender\// },
           ],
         },
       },

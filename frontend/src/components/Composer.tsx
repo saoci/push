@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
-import { Button, Checkbox, Input, LayerDialog as Dialog, Select, Textarea } from "@cloudflare/kumo"
+import { Button, Checkbox, Input, LayerDialog as Dialog, Select, Switch, Textarea } from "@cloudflare/kumo"
 import { api, reason, UnconfirmedRequest, type Channel, type Draft, type Report, type Format } from "../api"
-import { Alert, ChannelName } from "./Common"
+import { Disclosure, Alert, ChannelName } from "./Common"
 import { MessageBody } from "./MessageBody"
 import { formats, MessageTemplates, messageFields, type TemplateBody } from "./MessageTemplates"
 
@@ -10,7 +10,7 @@ interface Props {
   channels: Channel[]
   persist: boolean
   onClose: () => void
-  onSent: (report: Report) => void
+  onSent: (report: Report, fromTemplate: boolean) => void
 }
 const empty: Draft = {
   channels: [],
@@ -119,7 +119,7 @@ export function Composer({ draft, channels, persist, onClose, onSent }: Props) {
     try {
       const report = await api<Report>("send", "POST", payload, { idempotencyKey })
       pending.complete(payload)
-      onSent(report)
+      onSent(report, templates)
       return report
     } catch (e) {
       if (!(e instanceof UnconfirmedRequest)) throw e
@@ -244,13 +244,7 @@ export function Composer({ draft, channels, persist, onClose, onSent }: Props) {
                   onChange={(e) => update({ content: e.target.value })}
                 />
               )}
-              <details
-                className="extra"
-                key={draft?.channels.join() ?? "empty"}
-                open={expanded}
-                onToggle={(e) => expand(e.currentTarget.open)}
-              >
-                <summary>摘要、链接与接收人</summary>
+              <Disclosure title="摘要、链接与接收人" open={expanded} onOpenChange={expand} keepMounted>
                 <div className="fields">
                   <Input
                     label="摘要"
@@ -273,8 +267,8 @@ export function Composer({ draft, channels, persist, onClose, onSent }: Props) {
                     description="群组按成员顺序用 | 分隔。能否指定接收人取决于通道类型。"
                   />
                 </div>
-              </details>
-              <Checkbox
+              </Disclosure>
+              <Switch
                 label="异步发送"
                 disabled={!persist}
                 checked={persist && queued}

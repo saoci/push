@@ -1,8 +1,9 @@
 import { useState } from "react"
 import { ArrowDown, ArrowUp, Plus, Trash } from "@phosphor-icons/react"
-import { Button, Input, Select, Textarea, Checkbox } from "@cloudflare/kumo"
+import { Button, ButtonGroup, Input, Select, Switch, Textarea, Checkbox } from "@cloudflare/kumo"
 import { api, reason, type Channel, type Kind, type Member, type Config } from "../api"
 import { Alert, ChannelName } from "./Common"
+import { SecretField } from "./Secrets"
 import { OutboundFields, outboundValues } from "./OutboundFields"
 
 const hints: Partial<Record<Kind, string>> = {
@@ -66,7 +67,7 @@ export function GroupFields({
     <fieldset>
       <legend>群组成员 · 已选 {members.length} / 16</legend>
       <div className="fields">
-        <div className="copy-value">
+        <div className="member-picker">
           <Select<string>
             aria-label="选择成员通道"
             placeholder="选择通道"
@@ -102,7 +103,7 @@ export function GroupFields({
             <div key={index}>
               <div className="inline-item wrap-items between">
                 {ch ? <ChannelName kind={ch.kind} name={label} /> : label}
-                <div className="actions">
+                <ButtonGroup aria-label={"调整成员 " + label}>
                   <Button
                     type="button"
                     icon={ArrowUp}
@@ -132,7 +133,7 @@ export function GroupFields({
                     shape="square"
                     onClick={() => onChange(members.filter((_, i) => i !== index))}
                   />
-                </div>
+                </ButtonGroup>
               </div>
               {ch && acceptsRecipient(ch) && (
                 <Input
@@ -281,10 +282,9 @@ export function ChannelFields({ kind, editing }: Props) {
       )}
       {kind === "tencent_alarm" && field("region", "地域", "例如 ap-shanghai")}
       {!(kind === "smtp" && tls === "plain") && (
-        <Input
+        <SecretField
           name="secret"
           label={credential[kind] ?? "Webhook URL"}
-          type="password"
           autoComplete="new-password"
           maxLength={2048}
           disabled={removeSecret}
@@ -303,10 +303,9 @@ export function ChannelFields({ kind, editing }: Props) {
       )}
       {(kind === "feishu" || kind === "dingtalk") && (
         <>
-          <Input
+          <SecretField
             label="签名密钥（选填）"
             name="sign"
-            type="password"
             autoComplete="new-password"
             disabled={removeSign}
             placeholder={editing?.signed ? "已配置，留空保留" : "机器人启用加签后填写"}
@@ -346,7 +345,7 @@ export function ChannelFields({ kind, editing }: Props) {
       {kind === "webhook" && (
         <>
           <OutboundFields current={cfg?.http} />
-          <Checkbox
+          <Switch
             label="校验业务回执"
             checked={check}
             onCheckedChange={setCheck}

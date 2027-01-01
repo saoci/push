@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react"
-import { Loader } from "@cloudflare/kumo"
+import { CodeBlock, Link, Loader } from "@cloudflare/kumo"
 import { api, reason, type Content } from "../api"
 import { Alert } from "./Common"
 
@@ -37,7 +37,7 @@ export function MessageBody({ message }: { message: Content }) {
         ) : html === null ? (
           <Loader size="sm" aria-label="正在渲染消息" />
         ) : html.trim() ? (
-          <div dangerouslySetInnerHTML={{ __html: html }} />
+          <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />
         ) : (
           <p className="muted">没有可显示的内容</p>
         )
@@ -45,16 +45,14 @@ export function MessageBody({ message }: { message: Content }) {
         <>
           {description && <p className="body-text">{description}</p>}
           {render_mode === "code" ? (
-            <pre>
-              <code>{content}</code>
-            </pre>
+            <CodeBlock code={content} />
           ) : (
             <p className="body-text">{content}</p>
           )}
           {url && /^https?:\/\//i.test(url) && (
-            <a href={url} rel="noreferrer" target="_blank">
+            <Link href={url} rel="noreferrer" target="_blank">
               查看原文
-            </a>
+            </Link>
           )}
         </>
       )}

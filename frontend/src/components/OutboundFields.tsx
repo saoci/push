@@ -1,6 +1,8 @@
 import { useRef, useState } from "react"
 import { Button, Input, Select } from "@cloudflare/kumo"
+import { SecretField } from "./Secrets"
 import { Plus, Trash } from "@phosphor-icons/react"
+import { Disclosure } from "./Common"
 import type { Config } from "../api"
 
 type Http = NonNullable<Config["http"]>
@@ -19,8 +21,7 @@ export function OutboundFields({ current }: { current?: Http | null }) {
   const protectedValues = (current?.auth && current.auth.kind !== "none") || current?.headers?.length
 
   return (
-    <details className="extra">
-      <summary>请求方法、认证和请求头</summary>
+    <Disclosure title="请求方法、认证和请求头" keepMounted>
       <div className="fields">
         {current && <input type="hidden" name="httpConfigured" value="1" />}
         <div className="form-pair">
@@ -58,10 +59,9 @@ export function OutboundFields({ current }: { current?: Http | null }) {
               maxLength={256}
               placeholder={kept || "不含冒号"}
             />
-            <Input
+            <SecretField
               label="Basic 密码"
               name="httpPassword"
-              type="password"
               autoComplete="new-password"
               passwordManagerIgnore
               maxLength={2048}
@@ -70,10 +70,9 @@ export function OutboundFields({ current }: { current?: Http | null }) {
           </div>
         )}
         {mode === "bearer" && (
-          <Input
+          <SecretField
             label="Bearer 令牌"
             name="httpBearer"
-            type="password"
             autoComplete="new-password"
             passwordManagerIgnore
             maxLength={2048}
@@ -94,10 +93,9 @@ export function OutboundFields({ current }: { current?: Http | null }) {
                     defaultValue={header.name}
                     placeholder="X-API-Key"
                   />
-                  <Input
+                  <SecretField
                     label={"值 " + (index + 1)}
                     name="httpHeaderValue"
-                    type="password"
                     autoComplete="new-password"
                     passwordManagerIgnore
                     maxLength={2048}
@@ -137,7 +135,7 @@ export function OutboundFields({ current }: { current?: Http | null }) {
           </p>
         )}
       </div>
-    </details>
+    </Disclosure>
   )
 }
 

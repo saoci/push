@@ -53,6 +53,7 @@ type Shared = Arc<App>;
 fn router(state: Shared) -> Router {
     let admin = Router::new()
         .route("/session", delete(auth::logout))
+        .route("/site", put(api::manage::update_site))
         .route("/backup/export", post(api::backup::export))
         .route("/backup/preview", post(api::backup::preview))
         .route("/backup/import", post(api::backup::restore))
@@ -144,6 +145,7 @@ fn router(state: Shared) -> Router {
         .route("/api/message/{uuid}/retry", post(api::push::retry))
         .nest("/api", admin)
         .route("/api/session", get(auth::session).post(auth::login))
+        .route("/api/site", get(api::manage::site))
         .route(
             "/api/auth/github",
             get(api::github::status).post(api::github::login),

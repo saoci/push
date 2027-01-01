@@ -2,7 +2,9 @@ import { useState } from "react"
 import {
   Badge,
   Button,
-  Checkbox,
+  Empty,
+  Switch,
+  Tooltip,
   DropdownMenu as Menu,
   Input,
   LayerCard,
@@ -174,7 +176,7 @@ export default function Channels({ channels, persist, onChange, send, onReport, 
           </div>
         </LayerCard.Secondary>
         <LayerCard.Primary className="flush">
-          {visible.length === 0 && <div className="empty">没有匹配的通道</div>}
+          {visible.length === 0 && <Empty size="sm" title="没有匹配的通道" description="请更改搜索词或通道类型。" />}
           {visible.map((ch) => {
             const url = "channels/" + ch.id
             const unavailable = !persist && needsInbox(ch, channels)
@@ -206,9 +208,9 @@ export default function Channels({ channels, persist, onChange, send, onReport, 
                       )}
                       {unavailable && <Badge variant="secondary">需开启记录</Badge>}
                       {ch.has_token && (
-                        <span title="已启用独立令牌">
+                        <Tooltip content="已启用独立令牌" render={<span />}>
                           <Key size={15} aria-label="已启用独立令牌" />
-                        </span>
+                        </Tooltip>
                       )}
                     </div>
                     <p className="muted">{info}</p>
@@ -376,7 +378,7 @@ export default function Channels({ channels, persist, onChange, send, onReport, 
               ) : (
                 <ChannelFields kind={kind} editing={editing} key={kind} />
               )}
-              <Checkbox
+              <Switch
                 controlFirst
                 label="启用通道"
                 checked={enabled}

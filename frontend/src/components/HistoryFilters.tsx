@@ -1,6 +1,10 @@
-import { Button, Input, Select } from "@cloudflare/kumo"
+import { lazy, Suspense, useState } from "react"
+import { Button, Input, Loader, Popover, Select } from "@cloudflare/kumo"
+import { CalendarBlank } from "@phosphor-icons/react"
 import type { Channel } from "../api"
 import { ChannelName } from "./Common"
+
+const FilterCalendar = lazy(() => import("./FilterCalendar"))
 
 export const emptyFilters = { channel: "all", start: "", end: "", uuid: "", recipient: "", error: "" }
 export type Filters = typeof emptyFilters
@@ -28,6 +32,10 @@ interface Props {
 }
 
 export function HistoryFilters({ filters, channels, apply, reset }: Props) {
+  const [range, setRange] = useState({ start: filters.start, end: filters.end })
+  const [open, setOpen] = useState(false)
+  const { start, end } = range
+  const period = start && end ? start + " 至 " + end : start ? start + " 起" : end ? "截至 " + end : "不限日期"
   return (
     <form
       className="advanced-filters"
@@ -37,8 +45,8 @@ export function HistoryFilters({ filters, channels, apply, reset }: Props) {
         const field = (key: string) => String(fields.get(key) ?? "").trim()
         apply({
           channel: field("channel") || "all",
-          start: field("start"),
-          end: field("end"),
+          start,
+          end,
           uuid: field("uuid"),
           recipient: field("recipient"),
           error: field("error"),
@@ -54,8 +62,21 @@ export function HistoryFilters({ filters, channels, apply, reset }: Props) {
           ...channels.map((c) => ({ value: String(c.id), label: <ChannelName name={c.name} kind={c.kind} /> })),
         ]}
       />
-      <Input label="开始日期" type="date" name="start" defaultValue={filters.start} />
-      <Input label="结束日期" type="date" name="end" defaultValue={filters.end} />
+      <div className="date-filter">
+        <span>发送日期</span>
+        <Popover.Root open={open} onOpenChange={setOpen}>
+          <Popover.Trigger
+            render={<Button icon={CalendarBlank} aria-label={"发送日期，" + period} />}
+          >
+            {period}
+          </Popover.Trigger>
+          <Popover.Content align="start" className="date-popup" aria-label="选择发送日期">
+            <Suspense fallback={<Loader aria-label="正在加载日历" />}>
+              <FilterCalendar range={range} change={setRange} close={() => setOpen(false)} />
+            </Suspense>
+          </Popover.Content>
+        </Popover.Root>
+      </div>
       <Input label="批次 UUID" name="uuid" defaultValue={filters.uuid} maxLength={64} placeholder="完整 UUID" />
       <Input label="接收人" name="recipient" defaultValue={filters.recipient} placeholder="接收人包含" />
       <Input label="失败原因" name="error" defaultValue={filters.error} placeholder="错误说明或错误码" />
