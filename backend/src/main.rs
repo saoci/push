@@ -175,7 +175,12 @@ async fn assets() -> impl IntoResponse {
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(env::var_os("DATA_DIR").unwrap_or_else(|| "data".into()));
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse()?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let address = match env::var("BIND_ADDR") {
+        Ok(value) => value.parse::<Ipv4Addr>()?,
+        Err(env::VarError::NotPresent) => Ipv4Addr::LOCALHOST,
+        Err(error) => return Err(error.into()),
+    };
+    let listener = TcpListener::bind((address, port)).await?;
     std::fs::create_dir_all(&dir)?;
     let auth = auth::Auth::load(&dir)?;
     let db = store::Db::open(dir.join("push.db")).await?;

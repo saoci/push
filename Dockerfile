@@ -53,6 +53,6 @@ LABEL org.opencontainers.image.source="https://github.com/saoci/push" \
 COPY --from=build --chown=65532:65532 /data /data
 COPY --from=packed /push /push
 USER 65532:65532
-ENV DATA_DIR=/data
+ENV DATA_DIR=/data BIND_ADDR=0.0.0.0
 EXPOSE 3000
 ENTRYPOINT ["/push"]

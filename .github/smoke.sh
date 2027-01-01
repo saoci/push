@@ -14,7 +14,7 @@ cleanup() {
   rm -f "$cookie"
 }
 trap cleanup EXIT
-url=http://127.0.0.1:18376
+url=http://127.0.0.1:8976
 ready() {
   local status
   for _ in {1..30}; do
@@ -24,8 +24,8 @@ ready() {
   docker logs "$container" 2>&1 | sed '/ADMIN_TOKEN=/d'
   exit 1
 }
-container=$(docker run -d --network host --read-only -v "$volume:/data" \
-  -e PORT=18376 "$image")
+container=$(docker run -d -p 127.0.0.1:8976:3000 --read-only -v "$volume:/data" \
+  "$image")
 ready
 admin_token=$(docker logs "$container" | sed -n 's/^ADMIN_TOKEN=//p')
 [[ "$admin_token" =~ ^[a-f0-9]{64}$ ]]

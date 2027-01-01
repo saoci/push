@@ -50,7 +50,7 @@ function sample(kind: Example) {
     case "hook":
       path = "/webhook/$HOOK_KEY"
       auth = ""
-      payload = { repository: { name: "Push" }, release: { tag_name: "v0.2.1" } }
+      payload = { repository: { name: "Push" }, release: { tag_name: "v0.2.2" } }
       note =
         "在 Webhook 页面创建接口并保留默认规则，将 HOOK_KEY 设为所生成地址的最后一段。接口只会投递到已绑定的通道。"
       break

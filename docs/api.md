@@ -5,7 +5,7 @@
 ## 发送与查询
 
 ```sh
-base=http://127.0.0.1:3000
+base=http://127.0.0.1:8976
 curl --fail-with-body "$base/push" \
   -H "Authorization: Bearer $PUSH_TOKEN" \
   -H 'Content-Type: application/json' \
@@ -70,14 +70,14 @@ curl --fail-with-body "$HOOK_URL" \
 
 ```sh
 websocat -H="Authorization: Bearer $WS_KEY" \
-  ws://127.0.0.1:3000/api/register_client/admin
+  ws://127.0.0.1:8976/api/register_client/admin
 ```
 
 `WS_KEY` 是创建通道时填写的连接密钥，长度为 24 至 256 个非空格可打印 ASCII 字符。多个通道共用密钥时，请把 `admin` 换成 URL 编码后的通道名，或使用 `/api/register_client/admin?channel=desktop`。旧客户端也可通过 `secret` 参数传递密钥，注意避免记录完整 URL。
 
 ## 运行与数据
 
-- **监听**　仅绑定 `127.0.0.1`，`PORT` 默认 `3000`。外部系统回调时，通过同机 HTTPS 反向代理按需开放路径，避免记录令牌和请求体。
+- **监听**　示例在 Docker 宿主机执行，远程调用时将 `127.0.0.1` 换成服务器 IP。镜像内监听 `0.0.0.0:3000`，默认映射至宿主机 `8976`。直接运行二进制默认监听 `127.0.0.1:3000`，可通过 `BIND_ADDR` 和 `PORT` 调整。外部系统回调时，通过同机 HTTPS 反向代理按需开放路径，避免记录令牌和请求体。
 - **出站**　默认禁止访问本地和私网目标。确需连接内网 Webhook、OneBot、Bark 或 SMTP 时才设置 `ALLOW_LOCAL_WEBHOOKS=1`。
 - **留存**　记录默认长期保存。设置保留天数后按小时清理，`0` 表示永久。关闭保存后仅支持同步外发，新消息无法查询状态或分享。清理会跳过排队和发送中的任务。
 - **分享**　默认关闭。启用并设置服务地址后，持有 `/message/{随机密钥}` 链接的人可阅读对应消息。关闭分享或更换地址会撤销已有链接。
