@@ -1,0 +1,79 @@
+name: Docker
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    env:
+      ARCH: ${{ matrix.arch }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test and build
+        run: |
+          docker build --target test .
+          docker build -t push:check .
+      - name: Check image size, login, push and restart
+        run: bash .github/smoke.sh push:check
+      - name: Publish platform image and Docker archive
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,115}$ ]]
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker tag push:check "$image:$TAG-$ARCH"
+          docker tag push:check "$image:$TAG"
+          file="push-linux-$ARCH.tar.gz"
+          docker save "$image:$TAG" | gzip -9 > "$file"
+          sha256sum "$file" > "$file.sha256"
+          gh release upload "$TAG" "$file" "$file.sha256" --clobber
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image:$TAG-$ARCH"
+
+  publish:
+    name: Publish multi-platform image
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - name: Create release manifest
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tags=(-t "$image:$TAG")
+          if [[ "$PRERELEASE" == false ]]; then tags+=(-t "$image:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$image:$TAG-amd64" "$image:$TAG-arm64"
+          docker buildx imagetools inspect "$image:$TAG"

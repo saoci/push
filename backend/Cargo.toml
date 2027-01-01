@@ -1,0 +1,30 @@
+[package]
+name = "push"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/saoci/push"
+description = "Self-hosted, single-user message delivery service"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio-rusqlite = { version = "0.11", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+subtle = "2"
+getrandom = "0.4"
+include_dir = "0.7"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = "thin"
+codegen-units = 1
+panic = "abort"
