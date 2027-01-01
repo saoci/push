@@ -46,7 +46,7 @@ Docker 会自动选择适合当前架构的镜像。
 ```sh
 docker run -d --name push --restart unless-stopped \
   --network host --read-only -v push-data:/data \
-  ghcr.io/saoci/push:v0.2.1
+  ghcr.io/saoci/push:latest
 docker logs push
 ```
 
@@ -75,7 +75,7 @@ curl --fail-with-body http://127.0.0.1:3000/push \
 <details>
 <summary><strong>构建与镜像体积</strong></summary>
 
-运行镜像基于 `scratch`，以非 root 用户启动，静态程序内嵌控制台。默认使用 [UPX](https://github.com/upx/upx/releases/tag/v5.3.1) 压缩，受限环境可用 `docker build --build-arg PACK=0 -t ghcr.io/saoci/push:v0.2.1 .` 关闭。
+运行镜像基于 `scratch`，以非 root 用户启动，静态程序内嵌控制台。默认使用 [UPX](https://github.com/upx/upx/releases/tag/v5.3.1) 压缩，受限环境可用 `docker build --build-arg PACK=0 -t ghcr.io/saoci/push:latest .` 关闭。
 
 | Linux | 当前源码镜像 | 当前离线包 | 关闭压缩 | [v0.1.0 镜像](https://github.com/saoci/push/actions/runs/53110829838) |
 | :--- | ---: | ---: | ---: | ---: |

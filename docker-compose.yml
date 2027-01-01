@@ -1,6 +1,6 @@
 services:
   push:
-    image: ghcr.io/saoci/push:v0.2.1
+    image: ghcr.io/saoci/push:latest
     network_mode: host
     restart: unless-stopped
     read_only: true
