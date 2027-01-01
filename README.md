@@ -34,7 +34,7 @@
 
 ### Docker Compose
 
-下载 [docker-compose.yml](docker-compose.yml) 后在文件所在目录启动，无需配置令牌或创建 `.env`。
+下载 [docker-compose.yml](docker-compose.yml) 后在文件所在目录启动。数据保存在同级 `./data` 目录，无需预先创建目录或配置令牌。
 
 ```sh
 docker compose pull
@@ -44,23 +44,21 @@ docker compose logs push
 
 ### Docker Run
 
-Docker 会自动选择适合当前架构的镜像。
+Docker 自动选择对应架构的镜像，数据保存在当前目录的 `data/` 下。
 
 ```sh
 docker run --pull always -d --name push --restart unless-stopped \
-  -p 8976:3000 --read-only -v push-data:/data \
+  -p 8976:3000 --read-only -v "$PWD/data:/data" \
   ghcr.io/saoci/push:latest
 docker logs push
 ```
 
-### 首次登录
+### 数据与登录
 
-1. 从首次启动日志复制 `ADMIN_TOKEN`，登录管理控制台（[本机访问](http://127.0.0.1:8976)）。令牌保存在 `/data/admin.token`，重启或重建容器时复用，不再打印。请限制日志和数据卷的访问。
+容器启动时以 root 初始化 `/data` 及已有令牌和 SQLite 文件的权限，再以 `65532:65532` 运行服务。请使用专用目录，确保文件系统允许修改属主和权限。
+
+1. 从首次启动日志复制 `ADMIN_TOKEN`，登录管理控制台（[本机访问](http://127.0.0.1:8976)）。令牌保存在宿主机 `./data/admin.token`，重启或重建容器时复用，不再打印。请限制日志和数据目录的访问。
 2. 在「设置 → 全局推送令牌」点击「生成推送令牌」，保存只显示一次的 `PUSH_TOKEN`。可随时重新生成或撤销。单通道脚本建议使用独立通道令牌。
-
-> 从主机网络升级时，先停掉旧容器，移除 `network_mode: host` 和自定义 `PORT`，使用新端口映射并保留原数据卷。
->
-> 从 v0.2.0 升级时，请先停服备份整个数据卷。新版不再读取两个令牌环境变量，请用新令牌登录并更新脚本。
 
 ## 推送
 

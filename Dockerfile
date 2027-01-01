@@ -52,7 +52,7 @@ LABEL org.opencontainers.image.source="https://github.com/saoci/push" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=build --chown=65532:65532 /data /data
 COPY --from=packed /push /push
-USER 65532:65532
+# Initialize the bind mount, then drop to 65532:65532 before starting Tokio.
 ENV DATA_DIR=/data BIND_ADDR=0.0.0.0
 EXPOSE 3000
-ENTRYPOINT ["/push"]
+ENTRYPOINT ["/push", "--container"]

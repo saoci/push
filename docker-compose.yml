@@ -6,8 +6,4 @@ services:
     restart: unless-stopped
     read_only: true
     volumes:
-      - push-data:/data
-
-volumes:
-  push-data:
-    name: push-data
+      - ./data:/data

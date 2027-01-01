@@ -1,5 +1,7 @@
 mod api;
 mod auth;
+#[cfg(unix)]
+mod container;
 mod delivery;
 mod input;
 mod render;
@@ -171,8 +173,16 @@ async fn assets() -> impl IntoResponse {
     )
 }
 
+fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--container")) {
+        container::initialize()?;
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(env::var_os("DATA_DIR").unwrap_or_else(|| "data".into()));
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse()?;
     let address = match env::var("BIND_ADDR") {

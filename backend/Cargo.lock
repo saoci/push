@@ -837,7 +837,7 @@ checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "push"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -845,6 +845,7 @@ dependencies = [
  "getrandom 0.4.4",
  "include_dir",
  "lettre",
+ "libc",
  "pulldown-cmark",
  "reqwest",
  "ring",
