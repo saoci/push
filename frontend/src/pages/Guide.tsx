@@ -1,46 +1,137 @@
-import { LayerCard, Input } from "@cloudflare/kumo"
+import { useState } from "react"
+import { LayerCard, Select } from "@cloudflare/kumo"
 import { CodeHighlighted, ShikiProvider } from "@cloudflare/kumo/code"
+import { CopyValue } from "../components/Secrets"
+
+const examples = {
+  basic: "发送消息",
+  group: "群组与 Markdown",
+  async: "异步投递",
+  status: "查询状态",
+  legacy: "兼容接口",
+  socket: "WebSocket",
+  hook: "入站 Webhook",
+}
+type Example = keyof typeof examples
+
+function sample(kind: Example) {
+  const origin = location.origin
+  let path = "/push"
+  let auth = '  -H "Authorization: Bearer $PUSH_TOKEN"'
+  let note =
+    "用部署时的推送令牌发送，或在通道的更多操作中生成独立令牌。独立令牌仅能向绑定通道的预设接收人发送，调用时省略 channel 和 to。"
+  let payload: Record<string, unknown> | undefined = { title: "部署完成", content: "所有实例运行正常" }
+  switch (kind) {
+    case "group":
+      payload = {
+        channel: "生产告警",
+        title: "备份完成",
+        content: "**校验通过**",
+        render_mode: "markdown",
+      }
+      note = "先创建名为「生产告警」的通道群组。也可以把 channel 换为 channels 数组，列出多个通道名。"
+      break
+    case "async":
+      payload = { ...payload, async: true }
+      note = "开启记录保存后，服务会返回 HTTP 202 和 uuid。用相同的推送令牌查询最终结果。"
+      break
+    case "status":
+      path = "/api/message/status/$UUID"
+      payload = undefined
+      note =
+        "将 UUID 设为发送时返回的批次编号。状态码 1 为发送中，2 为成功，3 为失败，4 为排队中。每个目标的结果见 results。"
+      break
+    case "legacy":
+      path = "/push/admin"
+      payload = { title: "任务完成", short: "每日备份", desp: "**校验通过**" }
+      note =
+        "兼容 short、desp 和 openid 字段。只支持 SendKey 地址的工具可用 /{推送令牌}.send。优先使用请求头，网址可能进入调用方日志。"
+      break
+    case "hook":
+      path = "/webhook/$HOOK_KEY"
+      auth = ""
+      payload = { repository: { name: "Push" }, release: { tag_name: "v0.2.0" } }
+      note =
+        "在 Webhook 页面创建接口并保留默认规则，将 HOOK_KEY 设为所生成地址的最后一段。接口只会投递到已绑定的通道。"
+      break
+    case "socket":
+      return {
+        url: origin.replace(/^http/, "ws") + "/api/register_client/admin",
+        note: "添加 WebSocket 通道后，将 WS_KEY 设为其连接密钥。客户端需响应 Ping，每个通道同时保留一个连接。也可将 admin 替换为 URL 编码后的通道名。",
+        code:
+          'websocat -H="Authorization: Bearer $WS_KEY" "' +
+          origin.replace(/^http/, "ws") +
+          '/api/register_client/admin"',
+      }
+  }
+  const url = origin + path
+  const code = [
+    'curl --fail-with-body "' + url + '"',
+    auth,
+    payload ? "  -H 'Content-Type: application/json'" : "",
+    payload ? "  -d '" + JSON.stringify(payload, null, 2) + "'" : "",
+  ]
+    .filter(Boolean)
+    .join(" \\\n")
+  return { code, url, note }
+}
 
 export default function Guide() {
-  const url = location.origin + "/push"
-  const example = [
-    'curl --fail-with-body "' + url + '"',
-    '  -H "Authorization: Bearer $PUSH_TOKEN"',
-    "  -H 'Content-Type: application/json'",
-    '  -d \'{"title":"部署完成","content":"所有实例运行正常"}\'',
-  ].join(" \\\n")
+  const [example, select] = useState<Example>("basic")
+  const { url, code, note } = sample(example)
   return (
     <>
       <LayerCard className="guide-panel">
-        <h2>推送接口</h2>
-        <Input readOnly label="请求地址" value={url} onFocus={(e) => e.target.select()} />
-        <p>
-          先在终端设置部署时生成的 <code>PUSH_TOKEN</code>
-          ，再运行下列命令。默认通道可在「推送通道」中更改。
-        </p>
+        <div className="inline-item between wrap-items">
+          <h2>接入示例</h2>
+          <Select<Example>
+            aria-label="选择接入示例"
+            value={example}
+            items={examples}
+            onValueChange={(v) => v && select(v)}
+          />
+        </div>
+        <CopyValue key={url} label="请求地址" value={url} />
+        <p>{note}</p>
         <ShikiProvider
           engine="javascript"
           languages={["bash"]}
           labels={{ copy: "复制", copied: "已复制" }}
         >
-          <CodeHighlighted lang="bash" code={example} />
+          <CodeHighlighted lang="bash" code={code} />
         </ShikiProvider>
       </LayerCard>
       <LayerCard className="guide-panel">
-        <h2>请求字段</h2>
-        <p>支持 POST JSON、表单或 GET 查询参数。鉴权令牌仅通过 Authorization 请求头传递。</p>
+        <h2>推送字段</h2>
+        <p>
+          <code>/push</code> 支持 POST JSON、表单与 GET 查询参数，令牌通过 Authorization 请求头传递。
+        </p>
         <dl>
           {[
-            ["content", "消息正文，必填，最多 12,000 个字符。也可用 description 或 desp。"],
-            ["title", "可选标题，最多 200 个字符。"],
-            ["channel", "指定通道名称，多个名称用英文逗号分隔。JSON 也可用 channels 数组，最多 16 个。"],
-            ["results", "每个通道返回一条记录。若有投递失败，接口返回 HTTP 502，请仅重试失败的通道。"],
-          ].map(([key, value]) => (
-            <div key={key}>
+            ["title", "标题可选，最多 200 个字符。"],
+            [
+              "content",
+              "消息正文。支持 desp。仅传 description 时用它作为正文，摘要与正文共 1 至 12,000 个字符。",
+            ],
+            ["description", "摘要，和正文分别传递。也接受 short。"],
+            [
+              "channel",
+              "指定通道或群组名称，多个名称用英文逗号分隔。JSON 也可用 channels 数组，展开后最多 16 个目标。",
+            ],
+            [
+              "to",
+              "可选接收人。群组按成员顺序用 | 分隔，空位使用默认值。能否指定接收人或 @all 取决于通道。",
+            ],
+            ["url", "可选 HTTP(S) 原文链接。"],
+            ["render_mode", "raw 为纯文本，markdown 为富文本，code 为代码块。具体显示取决于接收平台。"],
+            ["async", "传 true 时先排队，返回 uuid。关闭记录保存后仅支持同步外部投递。"],
+            ["results", "同步投递失败时返回 HTTP 502。请检查每个目标的状态，仅重试失败的通道。"],
+          ].map(([k, v]) => (
+            <div key={k}>
               <dt>
-                <code>{key}</code>
+                <code>{k}</code>
               </dt>
-              <dd>{value}</dd>
+              <dd>{v}</dd>
             </div>
           ))}
         </dl>

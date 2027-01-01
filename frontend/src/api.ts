@@ -1,22 +1,77 @@
 import { useEffect, useState } from "react"
 
 export type Kind =
-  "inbox" | "telegram" | "feishu" | "wecom" | "dingtalk" | "discord" | "bark" | "webhook"
+  | "inbox"
+  | "telegram"
+  | "feishu"
+  | "wecom"
+  | "dingtalk"
+  | "discord"
+  | "bark"
+  | "webhook"
+  | "smtp"
+  | "wechat_test"
+  | "wecom_app"
+  | "feishu_app"
+  | "onebot"
+  | "tencent_alarm"
+  | "websocket"
+  | "group"
+
+export interface Member {
+  id: number
+  to: string
+}
+export interface Config {
+  server: string
+  port: number
+  tls: string
+  username: string
+  from: string
+  app_id: string
+  agent_id: string
+  template_id: string
+  region: string
+  client: string
+  template: Record<string, unknown> | null
+}
+export interface Settings {
+  persist: boolean
+  share: boolean
+  base_url: string
+  retention_days: number
+  rpm: number
+}
+export interface Hook {
+  id: number
+  name: string
+  enabled: boolean
+  channel_id: number
+  fields: Record<string, string>
+  template: Record<string, unknown>
+  created_at: number
+}
 export interface Channel {
   id: number
   name: string
   kind: Kind
   enabled: boolean
   is_default: boolean
+  note: string
+  created_at: number | null
+  has_token: boolean
+  signed: boolean
+  members: Member[]
+  config: Config
 }
-export type Status = "success" | "pending" | "failed"
-export interface Message {
+export type Status = "success" | "pending" | "failed" | "queued"
+export interface Message extends Content {
   id: number
   channel_id: number
   channel: string
   kind: Kind
-  title: string
-  content: string
+  uuid: string
+  share_url: string | null
   created_at: number
   status: Status
   error: string | null
@@ -32,15 +87,23 @@ export interface Counts {
 }
 export interface Report {
   success: boolean
+  uuid: string
   results: Message[]
 }
 export interface Session {
   version: string
 }
-export interface Draft {
-  channels: string[]
+export type Format = "raw" | "markdown" | "code"
+export interface Content {
   title: string
   content: string
+  description: string
+  render_mode: Format
+  to: string
+  url: string
+}
+export interface Draft extends Content {
+  channels: string[]
 }
 
 export function reason(error: unknown) {
@@ -62,7 +125,12 @@ export async function api<T>(path: string, method = "GET", data?: unknown, token
   if (response.status === 204) return undefined as T
   if (response.status === 401 && path !== "session") window.dispatchEvent(new Event("session-ended"))
   const json = await response.json().catch(() => null)
-  if (response.status === 502 && path === "send" && Array.isArray(json?.results)) return json
+  if (
+    response.status === 502 &&
+    (path === "send" || path.endsWith("/test")) &&
+    Array.isArray(json?.results)
+  )
+    return json
   if (!response.ok || !json) {
     throw new Error(
       json?.message ||

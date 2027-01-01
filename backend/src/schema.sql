@@ -1,3 +1,4 @@
+PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
 PRAGMA busy_timeout = 5000;
 PRAGMA temp_store = MEMORY;
@@ -31,4 +32,3 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS message_date ON messages(created_at);
 CREATE INDEX IF NOT EXISTS message_status ON messages(status,id);
-UPDATE messages SET status='failed',error='服务重启，投递结果未知' WHERE status='pending';

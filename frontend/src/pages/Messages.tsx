@@ -1,19 +1,28 @@
 import { useEffect, useState } from "react"
+import { MessageBody } from "../components/MessageBody"
+import { CopyValue } from "../components/Secrets"
 import { RowLoading } from "../components/Loading"
 import { Button, Input, LayerCard, LayerDialog as Dialog, Select, Table } from "@cloudflare/kumo"
-import { ArrowRight, CaretLeft, CaretRight, Tray } from "@phosphor-icons/react"
-import { useRemote, type History, type Message, type Channel } from "../api"
+import { ArrowRight, CaretLeft, CaretRight, Tray, Trash } from "@phosphor-icons/react"
+import { api, reason, useRemote, type History, type Message, type Channel } from "../api"
 import { Alert, ChannelName, StatusBadge, statusLabels, timestamp } from "../components/Common"
 
 interface Props {
   channels: Channel[]
   revision: number
+  live: boolean
+  refresh: () => void
   more?: () => void
   resend: (msg: Message, channel: Channel) => void
 }
 
-export function Messages({ channels, revision, more, resend }: Props) {
+export function Messages({ channels, revision, more, resend, live, refresh }: Props) {
   const [detail, inspect] = useState<Message>()
+  const [remove, ask] = useState<Message | "clear">()
+  const [problem, setProblem] = useState("")
+  const [busy, working] = useState(false)
+  const [age, setAge] = useState("30")
+  const [notice, show] = useState("")
   const [search, setSearch] = useState("")
   const [status, setStatus] = useState("all")
   const [page, setPage] = useState(1)
@@ -34,8 +43,60 @@ export function Messages({ channels, revision, more, resend }: Props) {
   const { data, error, loading } = useRemote<History>("messages?" + params, revision)
   const active = channels.find((c) => c.id === detail?.channel_id && c.enabled)
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 20))
+  const recordId = detail?.id
+  useEffect(() => {
+    if (!recordId) return
+    let active = true
+    void api<Message>("messages/" + recordId)
+      .then((m) => {
+        if (active) inspect(m)
+      })
+      .catch((err) => {
+        if (active) {
+          inspect(undefined)
+          show(reason(err))
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [recordId, revision])
+  useEffect(() => {
+    if (data && page > pages) setPage(pages)
+  }, [data, page, pages])
+  async function clear() {
+    if (!remove || busy) return
+    working(true)
+    setProblem("")
+    try {
+      if (remove === "clear") {
+        const result = await api<{ deleted: number }>("messages?confirm=delete&days=" + age, "DELETE")
+        show("已清理 " + result.deleted + " 条记录")
+        setPage(1)
+      } else {
+        await api("messages/" + remove.id, "DELETE")
+        show("记录已删除")
+        inspect(undefined)
+      }
+      ask(undefined)
+      refresh()
+    } catch (e) {
+      setProblem(reason(e))
+    } finally {
+      working(false)
+    }
+  }
+  const finished = detail?.status === "failed" || detail?.status === "success"
   return (
     <>
+      {notice && (
+        <div role="status" className="notice">
+          {notice}
+          <Button variant="ghost" onClick={() => show("")}>
+            关闭
+          </Button>
+        </div>
+      )}
       <LayerCard>
         <LayerCard.Secondary className="panel-head">
           {more ? (
@@ -53,7 +114,7 @@ export function Messages({ channels, revision, more, resend }: Props) {
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索标题、正文或通道"
+                placeholder="搜索标题、正文、通道或编号"
               />
               <Select<string>
                 aria-label="筛选状态"
@@ -66,6 +127,20 @@ export function Messages({ channels, revision, more, resend }: Props) {
                   }
                 }}
               />
+              <span className="inline-item muted">
+                <span className={"dot " + (live ? "success" : "")} />
+                {live ? "实时更新" : "定时刷新"}
+              </span>
+              <Button
+                icon={Trash}
+                onClick={() => {
+                  ask("clear")
+                  setAge("30")
+                  setProblem("")
+                }}
+              >
+                清理记录
+              </Button>
             </div>
           )}
         </LayerCard.Secondary>
@@ -157,8 +232,24 @@ export function Messages({ channels, revision, more, resend }: Props) {
                   <StatusBadge status={detail.status} />
                   <time>{timestamp(detail.created_at)}</time>
                 </div>
-                {detail.title && <h2>{detail.title}</h2>}
-                <p className="body-text">{detail.content}</p>
+                <MessageBody message={detail} />
+                {detail.to && <p>接收人　{detail.to}</p>}
+                {detail.uuid && <CopyValue label="批次 UUID" value={detail.uuid} />}
+                {detail.share_url && <CopyValue label="分享链接" value={detail.share_url} />}
+                <div>
+                  <Button
+                    icon={Trash}
+                    variant="ghost"
+                    disabled={!finished}
+                    onClick={() => {
+                      setProblem("")
+                      ask(detail)
+                      inspect(undefined)
+                    }}
+                  >
+                    删除记录
+                  </Button>
+                </div>
                 <Alert text={detail.error || ""} />
                 {!active && <p className="muted">原通道已删除或停用。</p>}
                 {active && active.name !== detail.channel && <p>通道已更名为「{active.name}」。</p>}
@@ -167,7 +258,7 @@ export function Messages({ channels, revision, more, resend }: Props) {
           </Dialog.Body>
           <Dialog.Actions dismissLabel="关闭">
             <Dialog.Action
-              disabled={!active || detail?.status === "pending"}
+              disabled={!active || !finished}
               onClick={() => {
                 if (detail && active) {
                   inspect(undefined)
@@ -180,6 +271,44 @@ export function Messages({ channels, revision, more, resend }: Props) {
           </Dialog.Actions>
         </Dialog.Content>
       </Dialog.Root>
+      <Dialog.Alert
+        open={!!remove}
+        onOpenChange={(v) => {
+          if (!v) {
+            ask(undefined)
+            setProblem("")
+          }
+        }}
+        dismissDisabled={busy}
+      >
+        <Dialog.Content size="sm" closeLabel="关闭">
+          <Dialog.Title>{remove === "clear" ? "清理消息记录" : "删除记录"}</Dialog.Title>
+          <Dialog.Body>
+            <div className="fields">
+              {remove === "clear" ? (
+                <>
+                  <Select<string>
+                    label="清理范围"
+                    value={age}
+                    items={{ "30": "30 天前", "7": "7 天前", "1": "1 天前", "0": "全部已完成记录" }}
+                    onValueChange={(v) => v && setAge(v)}
+                  />
+                  <p>清理将作用于所有通道，不受当前搜索或筛选影响。排队和投递中的消息将保留。</p>
+                </>
+              ) : (
+                <p>将删除记录 #{remove?.id}，已送出的消息不会撤回。</p>
+              )}
+              <p>删除后无法恢复，相关分享链接将失效。</p>
+              <Alert text={problem} />
+            </div>
+          </Dialog.Body>
+          <Dialog.Actions dismissLabel="取消">
+            <Dialog.Action variant="destructive" onClick={() => void clear()} loading={busy}>
+              {remove === "clear" ? "确认清理" : "确认删除"}
+            </Dialog.Action>
+          </Dialog.Actions>
+        </Dialog.Content>
+      </Dialog.Alert>
     </>
   )
 }

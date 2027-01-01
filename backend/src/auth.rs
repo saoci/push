@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{collections::VecDeque, sync::Mutex, time::Instant};
 use subtle::ConstantTimeEq;
 
-const DENIED: Error = Error(StatusCode::UNAUTHORIZED, "令牌无效或会话已过期");
+pub const DENIED: Error = Error(StatusCode::UNAUTHORIZED, "令牌无效或会话已过期");
 const TTL: u64 = 12 * 60 * 60;
 
 pub struct Auth {
@@ -36,6 +36,20 @@ impl Auth {
             sessions: Mutex::default(),
         })
     }
+}
+
+pub fn random_key() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| internal("随机数生成失败"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn digest(key: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, key.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn bearer(headers: &HeaderMap, expected: &str) -> Result<()> {
@@ -65,7 +79,7 @@ fn session_id(headers: &HeaderMap) -> Result<&str> {
         .ok_or(DENIED)
 }
 
-fn verify(app: &App, headers: &HeaderMap) -> Result<()> {
+pub fn verify(app: &App, headers: &HeaderMap) -> Result<()> {
     let id = session_id(headers)?;
     let valid = app
         .auth
@@ -87,16 +101,9 @@ pub async fn admin(State(app): State<Shared>, req: Request, next: Next) -> Resul
     Ok(next.run(req).await)
 }
 
-pub async fn sender(State(app): State<Shared>, req: Request, next: Next) -> Result<Response> {
-    bearer(req.headers(), &app.auth.push)?;
-    Ok(next.run(req).await)
-}
-
 pub async fn login(State(app): State<Shared>, headers: HeaderMap) -> Result<Response> {
     bearer(&headers, &app.auth.admin)?;
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|_| internal("无法创建会话"))?;
-    let id = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let id = random_key()?;
     let cookie = format!("push_sid={id}; Path=/api; SameSite=Strict; HttpOnly; Max-Age={TTL}");
     let mut sessions = app.auth.sessions.lock().unwrap();
     if sessions.len() >= 16 {
@@ -133,4 +140,48 @@ pub async fn session(State(app): State<Shared>, headers: HeaderMap) -> Response 
     } else {
         StatusCode::NO_CONTENT.into_response()
     }
+}
+
+// Scope is checked inside the same SQLite transaction as fan-out and record creation.
+pub enum Scope {
+    All,
+    Channel(String),
+    Fixed(i64),
+}
+
+impl Scope {
+    pub fn channel(&self, db: &tokio_rusqlite::rusqlite::Connection) -> Result<Option<i64>> {
+        use tokio_rusqlite::OptionalExtension;
+        match self {
+            Self::All => Ok(None),
+            Self::Fixed(id) => Ok(Some(*id)),
+            Self::Channel(hash) => db
+                .query_row(
+                    "SELECT id FROM channels WHERE token_hash=? AND enabled=1",
+                    [hash],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .map(Some)
+                .ok_or(DENIED),
+        }
+    }
+}
+
+pub fn credential(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+}
+
+pub fn authorize(app: &App, key: &str) -> Result<Scope> {
+    if bool::from(key.as_bytes().ct_eq(app.auth.push.as_bytes())) {
+        return Ok(Scope::All);
+    }
+    if key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(DENIED);
+    }
+    Ok(Scope::Channel(digest(key)))
 }

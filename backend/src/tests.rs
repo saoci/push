@@ -1,3 +1,4 @@
+mod hooks;
 use super::*;
 use axum::{
     body::{Body, to_bytes},
@@ -20,12 +21,15 @@ impl Site {
     async fn new(local_hooks: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = store::Db::open(dir.path().join("push.db")).await.unwrap();
-        let router = router(Arc::new(App {
+        let app = Arc::new(App {
             db,
             auth: auth::Auth::new(ADMIN.into(), PUSH.into()).unwrap(),
             local_hooks,
             capacity: Arc::new(Semaphore::new(32)),
-        }));
+            runtime: Default::default(),
+        });
+        runtime::start(&app).await.unwrap();
+        let router = router(app);
         let mut site = Self {
             router,
             cookie: String::new(),
@@ -300,7 +304,8 @@ async fn real_webhook_delivery_and_partial_failures() {
     site.call("POST", "/push", json!({"content":"default"}), 200)
         .await;
     assert_eq!(rx.recv().await.unwrap()["content"], "default");
-    let report=site.call("POST","/api/send",json!({"title":"标题","content":"内容","channel":"redirect,renamed,unavailable,renamed,本地收件箱"}),502).await;
+    let data = json!({"title":"标题","content":"内容","channel":"redirect,renamed,unavailable,renamed,本地收件箱"});
+    let report = site.call("POST", "/api/send", data, 502).await;
     assert_eq!(report["success"], false);
     assert_eq!(report["results"].as_array().unwrap().len(), 4);
     assert_eq!(
@@ -322,12 +327,100 @@ async fn restart_marks_uncertain_deliveries_without_replaying() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("push.db");
     let db = store::Db::open(path.clone()).await.unwrap();
-    db.reserve(vec![], "title".into(), "body".into())
-        .await
-        .unwrap();
+    db.reserve(
+        auth::Scope::All,
+        input::Input {
+            title: "title".into(),
+            content: "body".into(),
+            ..Default::default()
+        }
+        .normalize(false)
+        .unwrap(),
+        Arc::new(Semaphore::new(32)),
+    )
+    .await
+    .unwrap();
     drop(db);
     let db = store::Db::open(path).await.unwrap();
     let history = db.history(Default::default()).await.unwrap();
     assert_eq!(history.total, 1);
     assert_eq!(history.items[0].status, "failed");
 }
+
+#[tokio::test]
+async fn preserves_v010_database_and_existing_channel_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("push.db");
+    {
+        let old = tokio_rusqlite::rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(include_str!("schema.sql")).unwrap();
+        old.execute_batch(
+            "
+          INSERT INTO channels(id,name,kind,secret) VALUES(8,'原通道','bark','private-device');
+          INSERT INTO messages(channel_id,channel,kind,title,content,status)
+            VALUES(8,'原通道','bark','历史','已送达','success')",
+        )
+        .unwrap();
+    }
+    for _ in 0..2 {
+        let db = store::Db::open(path.clone()).await.unwrap();
+        let channels = db.channels().await.unwrap();
+        assert_eq!(channels.len(), 2);
+        assert_eq!(channels[1].id, 8);
+        assert_eq!(channels[1].secret, "private-device");
+        let page = db.history(Default::default()).await.unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].content, "已送达");
+        assert_eq!(page.items[0].status, "success");
+    }
+}
+
+#[tokio::test]
+async fn group_membership_is_stable_and_secrets_are_write_only() {
+    let site = Site::new(false).await;
+    site.call("POST","/api/channels",json!({"name":"test","kind":"feishu","secret":"https://open.feishu.cn/open-apis/bot/v2/hook/test","signing_key":"private-key","note":"监控","enabled":true}),201).await;
+    for ids in [vec![], vec![1, 1]] {
+        let members: Vec<_> = ids.iter().map(|id| json!({"id":id})).collect();
+        site.call(
+            "POST",
+            "/api/channels",
+            json!({"name":"g","kind":"group","members":members,"enabled":true}),
+            400,
+        )
+        .await;
+    }
+    let data =
+        json!({"name":"g","kind":"group","members":[{"id":1},{"id":2,"to":"@all"}],"enabled":true});
+    let group = site.call("POST", "/api/channels", data, 201).await;
+    assert_eq!(group["members"][1]["to"], "@all");
+    site.call(
+        "POST",
+        "/api/channels",
+        json!({"name":"gg","kind":"group","members":[{"id":3}],"enabled":true}),
+        400,
+    )
+    .await;
+    site.call("DELETE", "/api/channels/2", Value::Null, 400)
+        .await;
+    let token = site
+        .call("POST", "/api/channels/2/token", Value::Null, 200)
+        .await;
+    let res = site.call("GET", "/api/channels", Value::Null, 200).await;
+    assert!(res[1]["has_token"] == true && res[1]["signed"] == true);
+    for key in [
+        "private-key",
+        "/v2/hook/test",
+        token["token"].as_str().unwrap(),
+    ] {
+        assert!(!res.to_string().contains(key))
+    }
+    site.call("DELETE", "/api/channels/2/token", Value::Null, 204)
+        .await;
+    site.call("DELETE", "/api/channels/3", Value::Null, 204)
+        .await;
+    site.call("DELETE", "/api/channels/2", Value::Null, 204)
+        .await;
+}
+mod dispatch;
+mod records;
+mod transports;

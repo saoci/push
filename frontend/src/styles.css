@@ -1,7 +1,6 @@
 @import "@cloudflare/kumo/styles/standalone";
 :root {
   color-scheme: light;
-  --rail: 222px;
   --soft: #fafafa;
   --muted: #555c66;
   --line: var(--color-kumo-line);
@@ -54,7 +53,6 @@ time,
 }
 .inline-item,
 .brand,
-.sidebar footer,
 .workspace > header,
 .actions,
 .panel-head,
@@ -79,42 +77,53 @@ time,
 .wrap-items {
   flex-wrap: wrap;
 }
-.sidebar {
-  position: fixed;
-  inset: 0 auto 0 0;
-  width: var(--rail);
-  border-right: 1px solid var(--line);
-  padding: 24px 16px;
-  display: flex;
-  flex-direction: column;
+.console-nav {
+  --sidebar-bg: var(--soft);
+  --sidebar-active-bg: var(--color-kumo-fill);
 }
-.sidebar .brand {
-  margin: 0 10px 28px;
+aside.console-nav {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  z-index: 10;
 }
-.sidebar nav {
-  display: grid;
-  gap: 5px;
+.console-nav .nav-head {
+  height: 76px;
+  justify-content: space-between;
+  border: 0;
+  padding-inline: 24px 14px;
 }
-.sidebar nav button {
-  width: 100%;
-  justify-content: flex-start;
-  gap: 12px;
-  height: 39px;
+.console-nav .nav-pages {
+  gap: 4px;
 }
-.sidebar nav button[aria-current] {
-  background: var(--color-kumo-fill);
+.console-nav .nav-pages button {
+  min-height: 39px;
 }
-.sidebar nav svg,
+.console-nav .nav-pages svg {
+  flex: none;
+}
+.console-nav .nav-foot {
+  justify-content: space-between;
+  gap: 6px;
+  height: 72px;
+  padding-bottom: 12px;
+  border: 0;
+}
+.console-nav[data-state="collapsed"] :is(.brand span, .version, .nav-foot .inline-item) {
+  display: none;
+}
+.console-nav[data-state="collapsed"] :is(.nav-head, .nav-foot) {
+  justify-content: center;
+  padding-inline: 0;
+}
 .workspace > header svg {
   width: 17px;
   height: 17px;
 }
-.sidebar footer {
-  justify-content: space-between;
-  margin-top: auto;
-}
 .workspace {
-  margin-left: var(--rail);
+  flex: 1;
+  min-width: 0;
+  align-content: start;
   padding: 26px clamp(24px, 3vw, 58px);
   display: grid;
   gap: 24px;
@@ -421,37 +430,6 @@ time,
   }
 }
 @media (max-width: 950px) {
-  .sidebar {
-    position: static;
-    padding: 14px 16px 0;
-    width: auto;
-    border: none;
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 12px;
-  }
-  .sidebar .brand {
-    margin: 0;
-    font-size: 20px;
-  }
-  .sidebar footer {
-    grid-area: 1/2;
-    margin: 0;
-  }
-  .sidebar footer > .inline-item,
-  .sidebar .version {
-    display: none;
-  }
-  .sidebar nav {
-    grid-column: 1/-1;
-    display: flex;
-    justify-content: space-between;
-  }
-  .sidebar nav button {
-    width: auto;
-    justify-content: center;
-    height: 36px;
-  }
   .workspace {
     margin: 0;
     padding: 18px 16px;
@@ -461,13 +439,6 @@ time,
 @media (max-width: 720px) {
   h1 {
     font-size: 19px;
-  }
-  .sidebar nav button {
-    padding-inline: 6px;
-    height: 34px;
-  }
-  .sidebar nav svg {
-    display: none;
   }
   .metrics {
     grid-template-columns: repeat(3, 1fr);
@@ -546,12 +517,8 @@ time,
   }
 }
 @media (max-width: 370px) {
-  .sidebar,
   .workspace {
     padding-inline: 10px;
-  }
-  .sidebar nav button {
-    padding-inline: 3px;
   }
   .messages td:nth-child(2) {
     margin-right: 0;
@@ -615,5 +582,250 @@ time,
   svg[role="status"] {
     border: 2px dotted currentColor;
     border-radius: 50%;
+  }
+}
+
+/* Shared controls across channels, records and integrations. */
+strong {
+  font-weight: 500;
+}
+.between {
+  justify-content: space-between;
+}
+.form-pair,
+.copy-value {
+  display: grid;
+  align-items: end;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.copy-value {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.copy-value span.muted {
+  grid-column: 1/-1;
+}
+.copy-value input,
+.form-pair input,
+.settings input {
+  min-width: 0;
+}
+.extra summary {
+  cursor: pointer;
+  color: var(--blue);
+  padding-block: 3px;
+}
+.extra .fields {
+  margin-top: 12px;
+}
+.choices + .extra {
+  margin-top: 10px;
+}
+.settings {
+  max-width: 690px;
+}
+.settings p.muted {
+  margin-top: -10px;
+}
+.guide-panel > div,
+.form-pair > * {
+  min-width: 0;
+}
+.guide-panel pre {
+  overflow: auto;
+}
+.message-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.message-body :is(h1, h2, h3) {
+  font-size: 16px;
+  font-weight: 600;
+}
+.message-body :is(p, pre, ul, ol, blockquote, table) {
+  margin-block: 9px;
+}
+.message-body :is(ul, ol) {
+  padding-left: 22px;
+  list-style: revert;
+}
+.message-body a {
+  color: var(--blue);
+  text-decoration: underline;
+}
+.message-body :is(pre, code) {
+  border-radius: 6px;
+  background: var(--color-kumo-tint);
+}
+.message-body pre {
+  padding: 12px;
+  white-space: pre-wrap;
+}
+.message-body table {
+  display: block;
+  max-width: 100%;
+  overflow: auto;
+}
+.message-body :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 5px 9px;
+}
+.message-body blockquote {
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+  padding-left: 10px;
+}
+.message-body strong {
+  font-weight: 600;
+}
+.workspace .channel-toolbar {
+  display: grid;
+  grid-template-columns: minmax(135px, 280px) auto 1fr;
+  gap: 12px;
+}
+.channel-toolbar > button:last-child {
+  justify-self: end;
+}
+.channel-toolbar input,
+.channel-toolbar > * {
+  min-width: 0;
+}
+.channel-info {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+.channel-info > svg {
+  flex: none;
+}
+.channel-info p {
+  margin-top: 2px;
+}
+.channel-info strong {
+  font-weight: 600;
+}
+.channel-row {
+  flex-wrap: nowrap;
+  min-height: 76px;
+}
+.channel-row .actions svg {
+  width: 17px;
+  height: 17px;
+}
+.channel-row .actions {
+  gap: 6px;
+  flex: none;
+}
+.channel-row .actions [aria-haspopup="menu"] svg {
+  width: 21px;
+  height: 21px;
+}
+.channel-row .actions button:disabled {
+  cursor: default;
+}
+.hook-filter {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.hook-filter input {
+  width: min(320px, 100%);
+}
+.filters {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.filters > .muted {
+  margin-left: auto;
+}
+.filters > *:first-child {
+  flex: 1 1 200px;
+  max-width: 340px;
+}
+.workspace header {
+  min-width: 0;
+}
+.notice {
+  background: var(--color-kumo-tint);
+}
+.notice.positive {
+  background: #e4f7eb;
+}
+.notice.negative {
+  background: #fff0ee;
+}
+@media (max-width: 720px) {
+  .workspace .channel-toolbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+  .workspace .channel-toolbar > :first-child {
+    grid-column: 1/-1;
+  }
+  .workspace .channel-toolbar input {
+    width: 100%;
+  }
+  .channel-info {
+    gap: 12px;
+    width: 100%;
+  }
+  .channel-info > div {
+    min-width: 0;
+  }
+  .channel-row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 14px 16px 11px;
+  }
+  .channel-row .actions {
+    gap: 9px;
+  }
+  .filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+  .filters > *:first-child {
+    grid-column: 1/-1;
+    width: 100%;
+    max-width: none;
+  }
+  .filters > .muted {
+    grid-row: 3;
+    grid-column: 1/-1;
+    margin-left: 0;
+  }
+  .form-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace .panel-head h2 {
+    font-size: 16px;
+  }
+  .copy-value {
+    gap: 8px;
+  }
+  .hook-filter input {
+    width: 100%;
+  }
+}
+@media (max-width: 360px) {
+  .workspace > header {
+    gap: 5px;
+  }
+  .workspace .panel-head {
+    padding-inline: 10px;
+  }
+  .workspace .channel-toolbar {
+    gap: 6px;
+  }
+  .channel-row {
+    padding-inline: 11px;
+  }
+  .channel-info {
+    gap: 9px;
   }
 }

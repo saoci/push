@@ -1,6 +1,14 @@
 import { Badge } from "@cloudflare/kumo"
 import {
-  BellRinging,
+  Envelope,
+  DeviceMobile,
+  Siren,
+  WechatLogo,
+  Buildings,
+  Robot,
+  CloudWarning,
+  PlugsConnected,
+  AppWindow,
   Bird,
   ChatsCircle,
   DiscordLogo,
@@ -21,8 +29,16 @@ export const types = {
   dingtalk: "钉钉",
   discord: "Discord",
   bark: "Bark",
+  group: "通道群组",
+  smtp: "SMTP 邮件",
+  wechat_test: "微信测试号",
+  wecom_app: "企业微信应用",
+  feishu_app: "飞书自建应用",
+  onebot: "QQ · OneBot",
+  tencent_alarm: "腾讯云告警",
+  websocket: "WebSocket",
 }
-const icons = {
+export const icons = {
   inbox: Tray,
   webhook: WebhooksLogo,
   telegram: TelegramLogo,
@@ -30,26 +46,42 @@ const icons = {
   wecom: ChatsCircle,
   dingtalk: Lightning,
   discord: DiscordLogo,
-  bark: BellRinging,
+  bark: DeviceMobile,
+  group: Siren,
+  smtp: Envelope,
+  wechat_test: WechatLogo,
+  wecom_app: Buildings,
+  feishu_app: AppWindow,
+  onebot: Robot,
+  tencent_alarm: CloudWarning,
+  websocket: PlugsConnected,
 }
-const colors = {
-  inbox: "#526279",
+export const colors = {
+  inbox: "#6553e9",
   webhook: "#b22651",
   telegram: "#159fdc",
   feishu: "#2877ee",
-  wecom: "#2d9d57",
+  wecom: "#2572e7",
   dingtalk: "#138df2",
   discord: "#5865f2",
-  bark: "#e36c0a",
+  bark: "#14923b",
+  group: "#db3938",
+  smtp: "#e66a00",
+  wechat_test: "#128441",
+  wecom_app: "#1862d5",
+  feishu_app: "#3269b6",
+  onebot: "#19466d",
+  tencent_alarm: "#bb5407",
+  websocket: "#0d776c",
 }
-export const statusLabels = { success: "成功", failed: "失败", pending: "发送中" }
-const variants = { success: "success", failed: "error", pending: "secondary" } as const
+export const statusLabels = { success: "成功", failed: "失败", pending: "发送中", queued: "排队中" }
+const variants = { success: "success", failed: "error", pending: "secondary", queued: "info" } as const
 
 export function Brand() {
   return (
     <div className="brand">
       <PaperPlaneTilt weight="fill" size={28} color="#f76b00" />
-      Push
+      <span>Push</span>
     </div>
   )
 }

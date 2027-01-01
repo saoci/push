@@ -1,7 +1,11 @@
 mod api;
 mod auth;
 mod delivery;
+mod input;
+mod render;
+mod runtime;
 mod store;
+mod template;
 
 use axum::{
     Json, Router,
@@ -37,6 +41,7 @@ struct App {
     auth: auth::Auth,
     local_hooks: bool,
     capacity: Arc<Semaphore>,
+    runtime: runtime::Runtime,
 }
 type Shared = Arc<App>;
 
@@ -46,24 +51,69 @@ fn router(state: Shared) -> Router {
         .route("/channels", get(api::channels).post(api::create))
         .route("/channels/{id}", put(api::update).delete(api::delete))
         .route("/channels/{id}/default", put(api::set_default))
-        .route("/send", post(api::send))
-        .route("/messages", get(api::history))
+        .route(
+            "/channels/{id}/token",
+            post(api::manage::token).delete(api::manage::revoke),
+        )
+        .route(
+            "/settings",
+            get(api::manage::settings).put(api::manage::configure),
+        )
+        .route("/webhooks", get(api::hooks::list).post(api::hooks::create))
+        .route(
+            "/webhooks/{id}",
+            put(api::hooks::update).delete(api::hooks::delete),
+        )
+        .route("/webhooks/{id}/rotate", post(api::hooks::rotate))
+        .route("/telegram/chats", post(api::manage::chats))
+        .route("/send", post(api::push::admin))
+        .route("/channels/{id}/test", post(api::push::test))
+        .route("/messages", get(api::history).delete(api::history::clear))
+        .route(
+            "/messages/{id}",
+            get(api::history::detail).delete(api::history::remove),
+        )
+        .route("/message/stream", get(api::history::events))
+        .route("/preview", post(api::history::preview))
         .route("/stats", get(api::stats))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::admin));
 
-    let push = Router::new()
-        .route("/push", get(api::send).post(api::send))
-        .route_layer(middleware::from_fn_with_state(state.clone(), auth::sender));
-
     Router::new()
-        .merge(push)
+        .route("/webhook/{key}", post(api::hooks::receive))
+        .route(
+            "/api/register_client/{channel}",
+            get(delivery::socket::register),
+        )
+        .route("/push", get(api::push::send).post(api::push::send))
+        .route(
+            "/push/admin",
+            get(api::push::compatible).post(api::push::compatible),
+        )
+        .route(
+            "/push/admin/",
+            get(api::push::compatible).post(api::push::compatible),
+        )
+        .route("/api/message/status/{uuid}", get(api::push::status))
         .nest("/api", admin)
         .route("/api/session", get(auth::session).post(auth::login))
+        .route("/message/{link}", get(api::history::page))
         .route("/healthz", get(health))
-        .fallback(assets)
+        .fallback(fallback)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            runtime::throttle,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn(headers))
         .with_state(state)
+}
+
+async fn fallback(State(app): State<Shared>, req: Request) -> Response {
+    let name = req.uri().path().trim_start_matches('/');
+    if name.ends_with(".send") && !name.contains('/') {
+        return api::push::compatible(State(app), req).await.into_response();
+    }
+    assets(req).await.into_response()
 }
 
 async fn health(State(state): State<Shared>) -> Result<&'static str> {
@@ -131,15 +181,29 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         db,
         local_hooks: env::var("ALLOW_LOCAL_WEBHOOKS").as_deref() == Ok("1"),
         capacity: Arc::new(Semaphore::new(32)),
+        runtime: Default::default(),
     };
     println!(
         "Push {} listening on http://{}",
         env!("CARGO_PKG_VERSION"),
         listener.local_addr()?
     );
-    axum::serve(listener, router(Arc::new(app)))
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let app = Arc::new(app);
+    runtime::start(&app).await.map_err(|e| e.1)?;
+    let stop = app.runtime.stop.clone();
+    let draining = stop.clone();
+    axum::serve(
+        listener,
+        router(app).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        stop.send_replace(true);
+    })
+    .await?;
+    // Workers and detached synchronous sends hold a receiver until their last
+    // SQLite update. Idle workers and live streams exit on the shutdown signal.
+    draining.closed().await;
     Ok(())
 }
 

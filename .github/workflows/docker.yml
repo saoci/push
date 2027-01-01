@@ -51,6 +51,9 @@ jobs:
           docker tag push:check "$image:$TAG"
           file="push-linux-$ARCH.tar.gz"
           docker save "$image:$TAG" | gzip -9 > "$file"
+          bytes=$(wc -c < "$file")
+          echo "Offline archive ($ARCH): $bytes bytes" >> "$GITHUB_STEP_SUMMARY"
+          (( bytes <= 50000000 ))
           sha256sum "$file" > "$file.sha256"
           gh release upload "$TAG" "$file" "$file.sha256" --clobber
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin

@@ -1,14 +1,14 @@
 [package]
 name = "push"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/saoci/push"
 description = "Self-hosted, single-user message delivery service"
 
 [dependencies]
-axum = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util"] }
 tokio-rusqlite = { version = "0.11", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
@@ -17,14 +17,21 @@ serde_urlencoded = "0.7"
 subtle = "2"
 getrandom = "0.4"
 include_dir = "0.7"
+base64 = "0.22"
+ring = "0.17"
+futures-util = "0.3"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "webpki-roots", "ring"] }
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
+tokio-tungstenite = "0.29"
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 strip = true
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 panic = "abort"

@@ -1,32 +1,21 @@
-import { lazy, Suspense, useEffect, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { PanelLoading, SessionLoading } from "./components/Loading"
-import { Button, Input, LayerCard, KumoLocaleProvider } from "@cloudflare/kumo"
-import {
-  ArrowClockwise,
-  Code,
-  House,
-  Notepad,
-  PaperPlaneTilt,
-  SignOut,
-  Stack,
-  X,
-} from "@phosphor-icons/react"
+import { Button, Input, LayerCard, KumoLocaleProvider, useSidebar } from "@cloudflare/kumo"
+import { ArrowClockwise, PaperPlaneTilt, X } from "@phosphor-icons/react"
+import { Navigation, NavigationProvider, NavigationToggle, pages } from "./components/Navigation"
 import { api, reason, useRemote, type Channel, type Draft, type Report, type Session } from "./api"
 import { Alert, Brand } from "./components/Common"
 import { Composer } from "./components/Composer"
 import { Trend } from "./components/Trend"
-import { Channels } from "./pages/Channels"
+import { useLive } from "./hooks/useLive"
 import { Messages } from "./pages/Messages"
 import "./styles.css"
 
+const Channels = lazy(() => import("./pages/Channels"))
+const Settings = lazy(() => import("./pages/Settings"))
+const Webhooks = lazy(() => import("./pages/Webhooks"))
 const Guide = lazy(() => import("./pages/Guide"))
-const pages = [
-  { title: "概览", icon: House, hash: "#overview" },
-  { title: "推送通道", icon: Stack, hash: "#channels" },
-  { title: "消息记录", icon: Notepad, hash: "#messages" },
-  { title: "API 接入", icon: Code, hash: "#api" },
-]
 const current = () =>
   Math.max(
     0,
@@ -34,16 +23,20 @@ const current = () =>
   )
 
 function Console({ session, logout }: { session: Session; logout: () => void }) {
+  const { isMobile, openMobile } = useSidebar()
   const [page, navigate] = useState(current)
   const [revision, update] = useState(0)
-  const refresh = () => update((n) => n + 1)
+  const refresh = useCallback(() => update((n) => n + 1), [])
+  const [feed, updateFeed] = useState(0)
+  const live = useLive(useCallback(() => updateFeed((n) => n + 1), []))
+  const recordsVersion = feed + revision
   const { data: channels = [], error, loading } = useRemote<Channel[]>("channels", revision)
   const [draft, compose] = useState<Draft | null>(null)
   const [report, show] = useState<Report | null>(null)
   const [logoutError, setLogoutError] = useState("")
   const [exiting, setExiting] = useState(false)
   const selected = channels.find((c) => c.is_default)
-  const failures = report?.results.filter((r) => r.status !== "success") ?? []
+  const failures = report?.results.filter((r) => r.status === "failed") ?? []
 
   useEffect(() => {
     function onHash() {
@@ -51,17 +44,8 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
       show(null)
       window.scrollTo(0, 0)
     }
-    function visible() {
-      if (!document.hidden) refresh()
-    }
-    const timer = setInterval(visible, 30000)
     window.addEventListener("hashchange", onHash)
-    document.addEventListener("visibilitychange", visible)
-    return () => {
-      clearInterval(timer)
-      window.removeEventListener("hashchange", onHash)
-      document.removeEventListener("visibilitychange", visible)
-    }
+    return () => window.removeEventListener("hashchange", onHash)
   }, [])
 
   async function signout() {
@@ -75,52 +59,38 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
       setExiting(false)
     }
   }
-  function start(ch?: Channel, title = "", content = "") {
+  function start(ch?: Channel, m?: Report["results"][number]) {
     show(null)
-    compose({ channels: ch ? [ch.name] : [], title, content })
+    compose({
+      channels: ch ? [ch.name] : [],
+      title: m?.title ?? "",
+      content: m?.content ?? "",
+      description: m?.description ?? "",
+      to: m?.to ?? "",
+      url: m?.url ?? "",
+      render_mode: m?.render_mode ?? "raw",
+    })
   }
   const historyProps = {
     channels,
-    revision,
-    resend: (m: Report["results"][number], c: Channel) => start(c, m.title, m.content),
+    revision: recordsVersion,
+    live,
+    refresh,
+    resend: (m: Report["results"][number], ch: Channel) => start(ch, m),
   }
   return (
     <>
-      <aside className="sidebar">
-        <Brand />
-        <nav aria-label="主菜单">
-          {pages.map(({ title, icon, hash }, i) => (
-            <Button
-              key={hash}
-              variant="ghost"
-              aria-current={page === i ? "page" : undefined}
-              icon={icon}
-              onClick={() => {
-                location.hash = hash
-              }}
-            >
-              {title}
-            </Button>
-          ))}
-        </nav>
-        <footer>
-          <span className="inline-item">
-            <span className={error ? "dot failed" : channels.length ? "dot success" : "dot"} />
-            {error ? "连接异常" : channels.length ? "服务正常" : "连接中"}
-          </span>
-          <span className="version">v{session.version}</span>
-          <Button
-            title="退出登录"
-            shape="square"
-            aria-label="退出登录"
-            icon={SignOut}
-            loading={exiting}
-            onClick={signout}
-          />
-        </footer>
-      </aside>
-      <main className="workspace">
+      <Navigation
+        page={page}
+        connected={channels.length > 0}
+        error={error}
+        version={session.version}
+        exiting={exiting}
+        signout={signout}
+      />
+      <main className="workspace" inert={isMobile && openMobile}>
         <header>
+          <NavigationToggle />
           <h1>{pages[page].title}</h1>
           <Button
             title="刷新"
@@ -143,13 +113,15 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
         {report && (
           <div role="status" className={"notice " + (report.success ? "positive" : "negative")}>
             <div>
-              {report.success
-                ? "已成功发送到 " + report.results.length + " 个通道"
-                : "成功 " +
-                  (report.results.length - failures.length) +
-                  " 个，失败 " +
-                  failures.length +
-                  " 个"}
+              {report.results.some((m) => m.status === "queued")
+                ? "已加入队列，可在消息记录中查看投递结果"
+                : report.success
+                  ? "已成功发送到 " + report.results.length + " 个通道"
+                  : "成功 " +
+                    (report.results.length - failures.length) +
+                    " 个，失败 " +
+                    failures.length +
+                    " 个"}
               {failures.map((msg) => (
                 <p key={msg.id}>
                   {msg.channel} · {msg.error}
@@ -167,7 +139,7 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
         )}
         {page === 0 && (
           <>
-            <Trend revision={revision} />
+            <Trend revision={recordsVersion} />
             <Messages
               {...historyProps}
               more={() => {
@@ -176,18 +148,18 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
             />
           </>
         )}
-        {page === 1 &&
-          (loading && !channels.length ? (
-            <PanelLoading label="正在加载通道" />
-          ) : (
-            <Channels channels={channels} onChange={refresh} send={(ch) => start(ch)} />
-          ))}
-        {page === 2 && <Messages {...historyProps} />}
-        {page === 3 && (
-          <Suspense fallback={<PanelLoading label="正在加载 API 示例" />}>
-            <Guide />
-          </Suspense>
-        )}
+        <Suspense fallback={<PanelLoading label={"正在加载" + pages[page].title} />}>
+          {page === 1 &&
+            (loading && !channels.length ? (
+              <PanelLoading label="正在加载通道" />
+            ) : (
+              <Channels channels={channels} onChange={refresh} send={start} onReport={show} />
+            ))}
+          {page === 2 && <Messages {...historyProps} />}
+          {page === 3 && <Webhooks channels={channels} revision={revision} refresh={refresh} />}
+          {page === 4 && <Guide />}
+          {page === 5 && <Settings revision={revision} refresh={refresh} />}
+        </Suspense>
       </main>
       <Composer
         draft={draft}
@@ -237,13 +209,15 @@ function App() {
   if (session === undefined) return <SessionLoading />
   if (session)
     return (
-      <Console
-        session={session}
-        logout={() => {
-          setSession(null)
-          setError("")
-        }}
-      />
+      <NavigationProvider>
+        <Console
+          session={session}
+          logout={() => {
+            setSession(null)
+            setError("")
+          }}
+        />
+      </NavigationProvider>
     )
   return (
     <main className="login">
