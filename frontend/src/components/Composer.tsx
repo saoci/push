@@ -7,6 +7,7 @@ import { MessageBody } from "./MessageBody"
 interface Props {
   draft: Draft | null
   channels: Channel[]
+  persist: boolean
   onClose: () => void
   onSent: (report: Report) => void
 }
@@ -21,7 +22,7 @@ const empty: Draft = {
   render_mode: "raw",
 }
 
-export function Composer({ draft, channels, onClose, onSent }: Props) {
+export function Composer({ draft, channels, persist, onClose, onSent }: Props) {
   const [sending, setSending] = useState(false)
   const [error, setError] = useState("")
   const [message, setMessage] = useState<Draft>(empty)
@@ -49,7 +50,9 @@ export function Composer({ draft, channels, onClose, onSent }: Props) {
   }
   async function submit() {
     if (sending) return
-    if (!message.content.trim()) return setError("请输入消息内容")
+    if (!message.content.trim() && !message.description.trim()) return setError("请输入正文或摘要")
+    if ([...message.content, ...message.description].length > 12000)
+      return setError("摘要和正文合计最多 12,000 个字符")
     if (!selected.length || selected.length > 16 || count > 16)
       return setError("请选择 1 至 16 个通道，群组按成员数计算")
     if (destinations.length !== selected.length)
@@ -57,7 +60,7 @@ export function Composer({ draft, channels, onClose, onSent }: Props) {
     setSending(true)
     setError("")
     try {
-      const report = await api<Report>("send", "POST", { ...message, async: queued })
+      const report = await api<Report>("send", "POST", { ...message, async: persist && queued })
       onSent(report)
       onClose()
     } catch (e) {
@@ -116,7 +119,7 @@ export function Composer({ draft, channels, onClose, onSent }: Props) {
               <Button
                 type="button"
                 onClick={() => setPreview(!preview)}
-                disabled={!preview && !message.content.trim()}
+                disabled={!preview && !message.content.trim() && !message.description.trim()}
               >
                 {preview ? "继续编辑" : "预览"}
               </Button>
@@ -125,7 +128,7 @@ export function Composer({ draft, channels, onClose, onSent }: Props) {
               <MessageBody message={message} />
             ) : (
               <Textarea
-                required
+                required={!message.description.trim()}
                 label="消息内容"
                 value={message.content}
                 maxLength={12000}
@@ -163,8 +166,14 @@ export function Composer({ draft, channels, onClose, onSent }: Props) {
                 />
               </div>
             </details>
-            <Checkbox label="异步发送" checked={queued} onCheckedChange={queue} />
-            {queued && (
+            <Checkbox
+              label="异步发送"
+              disabled={!persist}
+              checked={persist && queued}
+              onCheckedChange={queue}
+            />
+            {!persist && <p className="muted">未保存记录，仅支持同步外发。</p>}
+            {persist && queued && (
               <p className="muted">
                 加入队列后即可关闭窗口，投递结果见「消息记录」。需要开启记录保存。
               </p>
@@ -174,7 +183,7 @@ export function Composer({ draft, channels, onClose, onSent }: Props) {
         </Dialog.Body>
         <Dialog.Actions dismissLabel="取消">
           <Dialog.Action form="send" type="submit" loading={sending} disabled={!count}>
-            {queued ? "加入队列" : "发送到 " + count + " 个通道"}
+            {persist && queued ? "加入队列" : "发送到 " + count + " 个通道"}
           </Dialog.Action>
         </Dialog.Actions>
       </Dialog.Content>

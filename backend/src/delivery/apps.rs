@@ -142,8 +142,10 @@ pub async fn send(app: &App, ch: &Channel, m: &Message) -> Delivery<()> {
             req = req.bearer_auth(&token)
         }
         let result = transport::read(req, true).await?;
-        let code = result[if lark { "code" } else { "errcode" }].as_i64();
-        if code == Some(0) {
+        let code = result[if lark { "code" } else { "errcode" }]
+            .as_i64()
+            .ok_or_else(super::Failure::unconfirmed)?;
+        if code == 0 {
             if [
                 "invaliduser",
                 "invalidparty",
@@ -153,12 +155,14 @@ pub async fn send(app: &App, ch: &Channel, m: &Message) -> Delivery<()> {
             .iter()
             .any(|&k| result[k].as_str().is_some_and(|v| !v.is_empty()))
             {
-                return Err("部分接收人无效或未授权，请核实后再发送".into());
+                return Err(super::Failure::Partial(
+                    "部分接收人无效或未授权，请核实后再发送".into(),
+                ));
             }
             return Ok(());
         }
         // Retry only an explicit token rejection, never an ambiguous transport error.
-        if attempt == 0 && matches!(code, Some(40014 | 42001 | 99991663 | 99991664 | 99991668)) {
+        if attempt == 0 && matches!(code, 40014 | 42001 | 99991663 | 99991664 | 99991668) {
             let mut cache = slot.lock().await;
             if cache.as_ref().is_some_and(|(_, t)| t == &token) {
                 *cache = None

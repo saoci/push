@@ -5,6 +5,18 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+#[derive(Deserialize)]
+pub struct Sample {
+    hook: Hook,
+    payload: Value,
+}
+
+pub async fn preview(Json(sample): Json<Sample>) -> Result<Json<Value>> {
+    sample.hook.validate()?;
+    let plan = sample.hook.transform(&sample.payload)?.normalize(false)?;
+    Ok(Json(json!({"message":plan.body,"async":plan.queued})))
+}
+
 pub async fn list(State(app): State<Shared>) -> Result<Json<Vec<Entry>>> {
     Ok(Json(app.db.hooks().await?))
 }

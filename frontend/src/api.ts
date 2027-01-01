@@ -64,6 +64,12 @@ export interface Channel {
   members: Member[]
   config: Config
 }
+export function needsInbox(ch: Channel, channels: Channel[]) {
+  return (
+    ch.kind === "inbox" ||
+    ch.members.some((m) => channels.some((c) => c.id === m.id && c.kind === "inbox"))
+  )
+}
 export type Status = "success" | "pending" | "failed" | "queued"
 export interface Message extends Content {
   id: number
@@ -75,6 +81,8 @@ export interface Message extends Content {
   created_at: number
   status: Status
   error: string | null
+  failure_kind: "rejected" | "unknown" | "partial" | null
+  retry_uuid: string | null
 }
 export interface History {
   total: number

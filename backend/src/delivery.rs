@@ -48,7 +48,24 @@ use crate::store::Message;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::hmac;
 
-type Delivery<T> = std::result::Result<T, String>;
+#[derive(Debug)]
+pub enum Failure {
+    Rejected(String),
+    Unknown(String),
+    Partial(String),
+}
+
+impl From<&str> for Failure {
+    fn from(reason: &str) -> Self {
+        Self::Rejected(reason.into())
+    }
+}
+impl Failure {
+    fn unconfirmed() -> Self {
+        Self::Unknown("目标服务未返回有效的投递结果，请先核对".into())
+    }
+}
+type Delivery<T> = std::result::Result<T, Failure>;
 const REJECTED: &str = "目标服务拒绝了消息，请检查配置和内容";
 
 fn signature(key: &str, input: &str) -> String {
@@ -74,7 +91,7 @@ impl Message {
         }
     }
     fn summary_and_content(&self) -> String {
-        if self.description.is_empty() {
+        if self.summary().is_empty() {
             self.content.clone()
         } else {
             format!("{}\n\n{}", self.description, self.content)
@@ -96,7 +113,7 @@ impl Message {
         if !self.title.is_empty() {
             result.push(format!("**{}**", self.title))
         }
-        if !self.description.is_empty() {
+        if !self.summary().is_empty() {
             result.push(self.description.clone())
         }
         if self.render_mode == "code" {
@@ -118,21 +135,33 @@ impl Message {
     }
 }
 
-fn accepted(kind: &str, reply: &Value) -> bool {
-    match kind {
-        "telegram" => reply["ok"] == true,
-        "onebot" => reply["retcode"] == 0 && reply["status"] == "ok",
-        "bark" => reply["code"] == 200,
+fn accepted(kind: &str, reply: &Value) -> Delivery<()> {
+    // A missing acknowledgment can mean the provider accepted the request.
+    // Only a recognizable rejection should make a message eligible for retry.
+    let ok = match kind {
+        "telegram" => reply["ok"].as_bool(),
+        "onebot" => match (reply["status"].as_str(), reply["retcode"].as_i64()) {
+            (Some("ok"), Some(0)) => Some(true),
+            (Some("failed"), Some(_)) => Some(false),
+            _ => None,
+        },
+        "bark" => reply["code"].as_i64().map(|code| code == 200),
         "feishu" => reply
             .get("code")
             .or_else(|| reply.get("StatusCode"))
-            .is_some_and(|v| v == 0),
-        "dingtalk" | "wecom" => reply["errcode"] == 0,
-        _ => false,
+            .and_then(Value::as_i64)
+            .map(|code| code == 0),
+        "dingtalk" | "wecom" => reply["errcode"].as_i64().map(|code| code == 0),
+        _ => None,
+    };
+    match ok {
+        Some(true) => Ok(()),
+        Some(false) => Err(REJECTED.into()),
+        None => Err(Failure::unconfirmed()),
     }
 }
 
-pub async fn send(app: &crate::App, ch: &Channel, m: &Message) -> Option<String> {
+pub async fn send(app: &crate::App, ch: &Channel, m: &Message) -> Option<Failure> {
     let send = async {
         match ch.kind.as_str() {
             "inbox" => Ok(()),
@@ -146,7 +175,7 @@ pub async fn send(app: &crate::App, ch: &Channel, m: &Message) -> Option<String>
     };
     tokio::time::timeout(Duration::from_secs(30), send)
         .await
-        .unwrap_or_else(|_| Err("投递超时，结果未知".into()))
+        .unwrap_or_else(|_| Err(Failure::Unknown("投递超时，结果未知".into())))
         .err()
 }
 
@@ -247,10 +276,20 @@ mod tests {
                 bots::request(&ch, &m, 0).unwrap().1
             };
             assert_eq!(body, expected);
-            assert!(accepted(kind, &ok));
-            assert!(!accepted(kind, &json!({"errcode":1,"code":400,"ok":false})));
-            assert!(!accepted(kind, &json!({})));
+            assert!(accepted(kind, &ok).is_ok());
+            assert!(matches!(
+                accepted(kind, &json!({"errcode":1,"code":400,"ok":false})),
+                Err(Failure::Rejected(_))
+            ));
+            assert!(matches!(
+                accepted(kind, &json!({})),
+                Err(Failure::Unknown(_))
+            ));
         }
+        assert!(matches!(
+            accepted("onebot", &json!({"retcode":1,"status":"async"})),
+            Err(Failure::Unknown(_))
+        ));
         ch.kind = "discord".into();
         assert_eq!(
             bots::request(

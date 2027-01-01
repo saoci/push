@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import {
   Badge,
   Button,
@@ -10,8 +10,9 @@ import {
   Textarea,
 } from "@cloudflare/kumo"
 import { ArrowsClockwise, PencilSimple, Plus, Trash, WebhooksLogo } from "@phosphor-icons/react"
-import { api, useRemote, reason, type Channel, type Hook } from "../api"
+import { api, useRemote, reason, type Channel, type Hook, type Content } from "../api"
 import { Alert, ChannelName } from "../components/Common"
+import { MessageBody } from "../components/MessageBody"
 import { PanelLoading } from "../components/Loading"
 import { OneTimeKey } from "../components/Secrets"
 
@@ -32,7 +33,12 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
   const [key, reveal] = useState("")
   const [version, reset] = useState(0)
 
+  const [preview, showPreview] = useState<Content>()
+  const [testing, setTesting] = useState(false)
+  const edits = useRef(0)
+
   function start(hook?: Hook) {
+    showPreview(undefined)
     select(String(hook?.channel_id ?? channels.find((c) => c.is_default)?.id ?? ""))
     enable(hook?.enabled ?? true)
     edit(hook)
@@ -55,28 +61,53 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
       loadingAction(false)
     }
   }
+  function values(form: HTMLFormElement) {
+    const fields = new FormData(form)
+    const value = (k: string) => String(fields.get(k) ?? "").trim()
+    function parse(k: string) {
+      try {
+        const obj = JSON.parse(value(k))
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error()
+        return obj
+      } catch {
+        throw new Error((k === "fields" ? "字段提取" : "消息模板") + "需要合法的 JSON 对象")
+      }
+    }
+    const payload = {
+      name: value("name"),
+      enabled,
+      channel_id: Number(channel),
+      fields: parse("fields"),
+      template: parse("template"),
+    }
+    if (Object.values(payload.fields).some((s) => typeof s !== "string"))
+      throw new Error("提取路径必须为字符串")
+    return payload
+  }
+  async function test(form: HTMLFormElement) {
+    if (testing || busy) return
+    setTesting(true)
+    setError("")
+    showPreview(undefined)
+    const request = edits.current
+    try {
+      const hook = values(form)
+      if (!hook.name) hook.name = "预览"
+      const raw = String(new FormData(form).get("sample") ?? "")
+      const payload = JSON.parse(raw)
+      const result = await api<{ message: Content }>("webhooks/preview", "POST", { hook, payload })
+      if (request === edits.current) showPreview(result.message)
+    } catch (e) {
+      if (request === edits.current)
+        setError(e instanceof SyntaxError ? "请填写有效的 JSON 示例" : reason(e))
+    } finally {
+      setTesting(false)
+    }
+  }
   function save(form: HTMLFormElement) {
+    if (testing) return
     void run(async () => {
-      const fields = new FormData(form)
-      const value = (k: string) => String(fields.get(k) ?? "").trim()
-      function parse(k: string) {
-        try {
-          const obj = JSON.parse(value(k))
-          if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error()
-          return obj
-        } catch {
-          throw new Error((k === "fields" ? "字段提取" : "消息模板") + "需要合法的 JSON 对象")
-        }
-      }
-      const payload = {
-        name: value("name"),
-        enabled,
-        channel_id: Number(channel),
-        fields: parse("fields"),
-        template: parse("template"),
-      }
-      if (Object.values(payload.fields).some((s) => typeof s !== "string"))
-        throw new Error("提取路径必须为字符串")
+      const payload = values(form)
       if (current) await api("webhooks/" + current.id, "PUT", payload)
       else reveal((await api<{ key: string }>("webhooks", "POST", payload)).key)
     })
@@ -167,13 +198,18 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
         每个接口绑定一个目标，地址中的密钥只显示一次。需要向外发送自定义 JSON 时，请在「推送通道」中添加
         Webhook。
       </p>
-      <Dialog.Root open={open} onOpenChange={display} dismissDisabled={busy}>
+      <Dialog.Root open={open} onOpenChange={display} dismissDisabled={busy || testing}>
         <Dialog.Content size="lg" closeLabel="关闭">
           <Dialog.Title>{current ? "编辑" : "添加"} Webhook</Dialog.Title>
           <Dialog.Body>
             <form
               key={version}
               id="hook"
+              onInput={() => {
+                edits.current++
+                showPreview(undefined)
+                setError("")
+              }}
               className="fields"
               onSubmit={(e) => {
                 e.preventDefault()
@@ -202,7 +238,7 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
                 required
                 name="fields"
                 rows={4}
-                description="变量名对应 JSON 路径，支持点分路径、数组下标和 JSON Pointer。"
+                description="支持点分路径、数组下标和 JSON Pointer。alerts.# 取长度，alerts.#.status 提取各项状态。"
                 defaultValue={pretty(
                   current?.fields ?? { name: "repository.name", version: "release.tag_name" },
                 )}
@@ -217,12 +253,35 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
                   current?.template ?? { title: "$name 发布新版本", content: "版本号 $version" },
                 )}
               />
+              <details className="extra">
+                <summary>用示例 JSON 预览消息</summary>
+                <div className="fields">
+                  <Textarea
+                    label="示例事件"
+                    name="sample"
+                    rows={5}
+                    defaultValue={pretty({ repository: { name: "Push" }, release: { tag_name: "v1.2.0" } })}
+                    description="仅预览转换结果，不会保存事件或发送消息。"
+                  />
+                  <div>
+                    <Button
+                      type="button"
+                      disabled={busy}
+                      loading={testing}
+                      onClick={(e) => e.currentTarget.form && void test(e.currentTarget.form)}
+                    >
+                      预览消息
+                    </Button>
+                  </div>
+                  {preview && <MessageBody message={preview} />}
+                </div>
+              </details>
               <Checkbox label="启用接口" checked={enabled} onCheckedChange={enable} />
               <Alert text={problem} />
             </form>
           </Dialog.Body>
           <Dialog.Actions dismissLabel="取消">
-            <Dialog.Action type="submit" form="hook" loading={busy}>
+            <Dialog.Action type="submit" form="hook" disabled={testing} loading={busy}>
               {current ? "保存" : "创建接口"}
             </Dialog.Action>
           </Dialog.Actions>

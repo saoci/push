@@ -8,6 +8,7 @@ const examples = {
   group: "群组与 Markdown",
   async: "异步投递",
   status: "查询状态",
+  retry: "重试明确失败项",
   legacy: "兼容接口",
   socket: "WebSocket",
   hook: "入站 Webhook",
@@ -41,6 +42,11 @@ function sample(kind: Example) {
       note =
         "将 UUID 设为发送时返回的批次编号。状态码 1 为发送中，2 为成功，3 为失败，4 为排队中。每个目标的结果见 results。"
       break
+    case "retry":
+      path = "/api/message/$UUID/retry"
+      payload = undefined
+      note = "使用原推送令牌。批次结束后，仅重试仍有记录的明确失败项。返回 202 和新 UUID，结果未知或部分送达的目标需手动核对。"
+      break
     case "legacy":
       path = "/push/admin"
       payload = { title: "任务完成", short: "每日备份", desp: "**校验通过**" }
@@ -66,7 +72,7 @@ function sample(kind: Example) {
   }
   const url = origin + path
   const code = [
-    'curl --fail-with-body "' + url + '"',
+    'curl --fail-with-body ' + (kind === "retry" ? "-X POST " : "") + '"' + url + '"',
     auth,
     payload ? "  -H 'Content-Type: application/json'" : "",
     payload ? "  -d '" + JSON.stringify(payload, null, 2) + "'" : "",
@@ -125,7 +131,8 @@ export default function Guide() {
             ["url", "可选 HTTP(S) 原文链接。"],
             ["render_mode", "raw 为纯文本，markdown 为富文本，code 为代码块。具体显示取决于接收平台。"],
             ["async", "传 true 时先排队，返回 uuid。关闭记录保存后仅支持同步外部投递。"],
-            ["results", "同步投递失败时返回 HTTP 502。请检查每个目标的状态，仅重试失败的通道。"],
+            ["results", "同步投递失败时返回 HTTP 502。请检查每个目标的状态和 failure_kind。"],
+            ["failure_kind", "rejected 表示明确失败，unknown 结果未知，partial 部分送达。后两种需先核实接收情况。"],
           ].map(([k, v]) => (
             <div key={k}>
               <dt>

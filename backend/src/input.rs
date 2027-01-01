@@ -32,6 +32,18 @@ pub struct Body {
     pub render_mode: String,
 }
 
+impl Body {
+    // Templates need both fields, but human-readable messages should show
+    // a summary used as the fallback body only once.
+    pub fn summary(&self) -> &str {
+        if self.description == self.content {
+            ""
+        } else {
+            &self.description
+        }
+    }
+}
+
 pub struct Plan {
     pub names: Vec<String>,
     pub body: Body,
@@ -70,15 +82,12 @@ impl Input {
         if !legacy && desc.is_empty() && !self.content.is_empty() {
             desc = self.desp.clone();
         }
-        let mut content = if self.content.is_empty() {
+        let content = if self.content.is_empty() {
             self.desp
         } else {
             self.content
         };
         let has_body = !content.trim().is_empty();
-        if !has_body {
-            content = std::mem::take(&mut desc)
-        }
         let render_mode = match self.render_mode.as_str() {
             "" if legacy && has_body => "markdown",
             "" | "raw" | "text" => "raw",
@@ -87,7 +96,7 @@ impl Input {
             _ => return Err(invalid("正文格式可选 raw、markdown 或 code")),
         };
         if title.chars().count() > 200
-            || content.trim().is_empty()
+            || (!has_body && desc.trim().is_empty())
             || content.chars().count() + desc.chars().count() > 12000
             || [&title, &desc, &content]
                 .into_iter()
@@ -113,7 +122,7 @@ impl Input {
             queued: self.asynchronous,
             body: Body {
                 title,
-                content,
+                content: if has_body { content } else { desc.clone() },
                 description: desc,
                 url: self.url,
                 to,

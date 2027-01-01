@@ -6,8 +6,15 @@ import { GithubSettings } from "../components/GithubSettings"
 import { PanelLoading } from "../components/Loading"
 import { OneTimeKey } from "../components/Secrets"
 
-export default function Settings({ revision, refresh }: { revision: number; refresh: () => void }) {
-  const { data, error, loading } = useRemote<Preferences>("settings", revision)
+interface Props {
+  revision: number
+  refresh: () => void
+  preferences: ReturnType<typeof useRemote<Preferences>>
+  needsHistory: boolean
+}
+
+export default function Settings({ revision, refresh, preferences, needsHistory }: Props) {
+  const { data, error, loading } = preferences
   const [changes, change] = useState<Partial<Preferences>>({})
   const [problem, setError] = useState("")
   const [saved, done] = useState(false)
@@ -67,10 +74,13 @@ export default function Settings({ revision, refresh }: { revision: number; refr
           <Checkbox
             label="保存消息记录"
             checked={cfg.persist}
+            disabled={cfg.persist && needsHistory}
             onCheckedChange={(v) => update({ persist: v, share: v && cfg.share })}
           />
           <p className="muted">
-            关闭后，已有记录仍保留。新消息只能同步投递到外部通道，无法使用本地收件箱、队列和状态查询。
+            {needsHistory && cfg.persist
+              ? "默认通道使用本地收件箱。要关闭记录保存，请先在「推送通道」设置不含收件箱的默认通道。"
+              : "关闭后保留已有记录，新消息只能同步外发，无法使用本地收件箱、队列和状态查询。"}
           </p>
           <Checkbox
             label="允许通过分享链接查看消息"

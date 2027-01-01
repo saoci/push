@@ -56,6 +56,8 @@ async fn local_onebot_bark_and_template_requests() {
     }
     let settings =
         json!({"persist":false,"share":false,"base_url":"","retention_days":0,"rpm":120});
+    site.call("PUT", "/api/channels/4/default", Value::Null, 204)
+        .await;
     site.call("PUT", "/api/settings", settings, 200).await;
     site.call(
         "POST",
@@ -218,4 +220,53 @@ async fn smtp_loopback_relay_receives_multipart_message() {
             && email.contains("multipart/alternative")
             && email.contains("text/html")
     );
+}
+
+#[tokio::test]
+async fn summary_only_survives_templates_without_duplicating_plain_messages() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    let endpoint = Router::new().fallback(post(move |Json(doc): Json<Value>| async move {
+        tx.send(doc).await.unwrap();
+        StatusCode::NO_CONTENT
+    }));
+    let task = tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap() });
+    let site = Site::new(true).await;
+    for (name, template) in [
+        ("plain", Value::Null),
+        ("custom", json!({"text":"$description","body":"$content"})),
+    ] {
+        site.call("POST","/api/channels",json!({"name":name,"kind":"webhook","enabled":true,"secret":url,"config":{"template":template}}),201).await;
+    }
+    for (path, field) in [("/push/admin", "description"), ("/push", "short")] {
+        site.call(
+            "POST",
+            path,
+            json!({"async":true,field:"test","channel":"plain,custom"}),
+            if path == "/push" { 202 } else { 200 },
+        )
+        .await;
+        let mut bodies = Vec::new();
+        for _ in 0..2 {
+            bodies.push(
+                timeout(Duration::from_secs(3), rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        assert!(bodies.contains(&json!({"text":"test","body":"test"})));
+        assert!(bodies.contains(&json!({"channel":"plain","content":"test","title":""})));
+    }
+    let preview = site
+        .call(
+            "POST",
+            "/api/preview",
+            json!({"description":"test","render_mode":"markdown"}),
+            200,
+        )
+        .await;
+    assert_eq!(preview["html"].as_str().unwrap().matches("test").count(), 1);
+    task.abort();
 }

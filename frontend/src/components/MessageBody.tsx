@@ -6,7 +6,9 @@ import { Alert } from "./Common"
 // Only insert markup returned by the server's restricted Markdown renderer.
 // Never feed user-supplied HTML or a provider response to the browser.
 export function MessageBody({ message }: { message: Content }) {
-  const { title, description, content, render_mode, url } = message
+  const { title, render_mode, url } = message
+  const content = message.content.trim() ? message.content : message.description
+  const description = message.description === content ? "" : message.description
   const [html, setHtml] = useState("")
   const [error, setError] = useState("")
   useEffect(() => {

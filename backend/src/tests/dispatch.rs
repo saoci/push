@@ -1,6 +1,6 @@
 use super::*;
 
-async fn reply(
+pub(super) async fn reply(
     site: &Site,
     method: &str,
     path: &str,
@@ -164,6 +164,7 @@ async fn restart_resumes_only_unclaimed_rows() {
     let db = store::Db::open(path).await.unwrap();
     let page = db.history(Default::default()).await.unwrap();
     assert_eq!(page.items[1].status, "failed");
+    assert_eq!(page.items[1].failure_kind.as_deref(), Some("unknown"));
     assert_eq!(page.items[0].status, "queued");
     let (first, second) = tokio::join!(db.claim(), db.claim());
     let jobs = [first.unwrap(), second.unwrap()];
@@ -178,6 +179,9 @@ async fn restart_resumes_only_unclaimed_rows() {
 #[tokio::test]
 async fn rate_limit_does_not_block_console_and_nonpersistent_mode_is_explicit() {
     let site = Site::new(false).await;
+    site.call("POST","/api/channels",json!({"name":"external","kind":"websocket","secret":"test-external-websocket-key","enabled":true}),201).await;
+    site.call("PUT", "/api/channels/2/default", Value::Null, 204)
+        .await;
     site.call(
         "PUT",
         "/api/settings",
@@ -185,8 +189,13 @@ async fn rate_limit_does_not_block_console_and_nonpersistent_mode_is_explicit() 
         200,
     )
     .await;
-    site.call("POST", "/push", json!({"content":"no inbox"}), 400)
-        .await;
+    site.call(
+        "POST",
+        "/push",
+        json!({"content":"no inbox","channel":"本地收件箱"}),
+        400,
+    )
+    .await;
     site.call(
         "POST",
         "/push",
@@ -330,4 +339,70 @@ async fn scoped_key_can_neither_override_nor_read_group_recipients() {
     .await;
     assert!(!msg.to_string().contains("private-user"));
     assert_eq!(site.list().await["items"][0]["to"], "private-user");
+}
+
+#[tokio::test]
+async fn legacy_json_tolerates_extra_and_null_fields_without_relaxing_push() {
+    let site = Site::new(false).await;
+    let data = json!({"title":"备份完成","url":null,"extra":true});
+    let doc = site.call("POST", "/push/admin", data, 200).await;
+    assert_eq!(doc["results"][0]["content"], "备份完成");
+    for data in [
+        json!({"content":"ok","url":null}),
+        json!({"content":"ok","extra":true}),
+    ] {
+        site.call("POST", "/push", data, 400).await;
+    }
+    site.call("POST", "/push/admin", json!({"content":42}), 400)
+        .await;
+    site.call(
+        "POST",
+        "/push/admin",
+        json!({"content":"ok","url":"file:///test"}),
+        400,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn nonpersistent_mode_always_has_a_usable_default() {
+    let site = Site::new(false).await;
+    let mut cfg = site.call("GET", "/api/settings", Value::Null, 200).await;
+    cfg["persist"] = json!(false);
+    site.call("PUT", "/api/settings", cfg.clone(), 400).await;
+    site.call("POST","/api/channels",json!({"kind":"websocket","secret":"a-very-long-test-socket-key","name":"desktop","enabled":true}),201).await;
+    let mut group =
+        json!({"kind":"group","name":"team","members":[{"id":1},{"id":2}],"enabled":true});
+    site.call("POST", "/api/channels", group.clone(), 201).await;
+    site.call("PUT", "/api/channels/3/default", Value::Null, 204)
+        .await;
+    site.call("PUT", "/api/settings", cfg.clone(), 400).await;
+    assert_eq!(
+        site.call("GET", "/api/settings", Value::Null, 200).await["persist"],
+        true
+    );
+    site.call("PUT", "/api/channels/2/default", Value::Null, 204)
+        .await;
+    site.call("PUT", "/api/settings", cfg, 200).await;
+    for id in [1, 3] {
+        site.call(
+            "PUT",
+            &format!("/api/channels/{id}/default"),
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+    group["members"] = json!([{"id":2}]);
+    site.call("PUT", "/api/channels/3", group.clone(), 200)
+        .await;
+    site.call("PUT", "/api/channels/3/default", Value::Null, 204)
+        .await;
+    group["members"] = json!([{"id":1}]);
+    site.call("PUT", "/api/channels/3", group, 400).await;
+    let report = site
+        .call("POST", "/push", json!({"content":"test"}), 502)
+        .await;
+    assert_eq!(report["results"][0]["channel"], "desktop");
+    assert_eq!(site.list().await["total"], 0);
 }

@@ -44,7 +44,11 @@ pub async fn send(ch: &Channel, m: &Message) -> Delivery<()> {
         .map_err(|_| "系统时间无效")?;
     let nonce = getrandom::u32().map_err(|_| "无法生成请求编号")? & 0x7fff_ffff;
     let reply = transport::get(request(ch, m, now.as_secs(), nonce)?).await?;
-    if reply["code"] != 0 {
+    if reply["code"]
+        .as_i64()
+        .ok_or_else(super::Failure::unconfirmed)?
+        != 0
+    {
         return Err("腾讯云告警接口拒绝了请求，请检查策略和服务可用性".into());
     }
     Ok(())

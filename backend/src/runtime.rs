@@ -82,6 +82,7 @@ pub async fn throttle(State(app): State<Shared>, req: Request, next: Next) -> Re
     {
         (4, 30)
     } else if path == "/push"
+        || (path.starts_with("/api/message/") && path.ends_with("/retry"))
         || path.starts_with("/push/")
         || path.ends_with(".send")
         || path.starts_with("/webhook/")

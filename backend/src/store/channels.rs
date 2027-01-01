@@ -120,6 +120,19 @@ pub(super) fn by_name(db: &sql::Connection, name: &str) -> Result<Channel> {
     with_members(db, ch)
 }
 
+pub(super) fn check_default_storage(db: &sql::Connection, ch: &Channel) -> Result<()> {
+    let mut uses_inbox = ch.kind == "inbox";
+    for member in &ch.members {
+        uses_inbox |= by_id(db, member.id)?.kind == "inbox";
+    }
+    if uses_inbox {
+        return Err(invalid(
+            "本地收件箱需要保存记录，请先设置不含收件箱的外部默认通道",
+        ));
+    }
+    Ok(())
+}
+
 impl Edit {
     fn merge(self, old: Channel) -> Result<Channel> {
         let name = self.name.trim();
@@ -217,7 +230,7 @@ fn write_channel(tx: &sql::Transaction, id: Option<i64>, ch: &Channel) -> Result
     let saved = if let Some(id) = id {
         tx.execute(
             "UPDATE channels SET name=?,secret=?,target=?,enabled=?,note=?,signing_key=?,
-             config=? WHERE id=?",
+             config=?,revision=revision+1 WHERE id=?",
             params![
                 ch.name,
                 ch.secret,
@@ -268,6 +281,9 @@ impl Db {
             };
             let ch = edit.merge(old)?;
             validate_members(&tx, &ch)?;
+            if ch.is_default && !settings::read_settings(&tx)?.persist {
+                check_default_storage(&tx, &ch)?;
+            }
             crate::delivery::validate(&ch, local)?;
             let saved = write_channel(&tx, id, &ch)?;
             let result = by_id(&tx, saved)?;
@@ -288,6 +304,9 @@ impl Db {
                     .any(|m| !by_id(&tx, m.id).is_ok_and(|c| c.enabled))
             {
                 return Err(invalid("请先启用通道与所有成员"));
+            }
+            if !settings::read_settings(&tx)?.persist {
+                check_default_storage(&tx, &ch)?;
             }
             tx.execute("UPDATE channels SET is_default=0 WHERE is_default=1", [])?;
             tx.execute("UPDATE channels SET is_default=1 WHERE id=?", [id])?;

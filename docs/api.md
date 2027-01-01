@@ -19,14 +19,16 @@ curl --fail-with-body "$base/api/message/status/$UUID" \
   -H "Authorization: Bearer $PUSH_TOKEN"
 ```
 
-批次 `status` 为 `4` 排队、`1` 发送中、`2` 全部成功、`3` 存在失败。`results` 提供各通道的状态和错误。重启后继续处理未领取的任务，已发出且结果未知的消息留给管理员核对，以免重复投递。
+查询成功时 `success: true` 表示查到了批次。请用 `status` 判断投递进度，`4` 为排队、`1` 为发送中、`2` 为全部成功、`3` 为至少一项未确认成功。`results` 列出当前令牌可见且仍保留的投递记录。
+
+删除部分记录后，`removed` 和 `removed_failed` 分别表示已删除总数和其中的失败数。已删除的失败项仍计入批次状态。全部记录删除后计数也会清除，查询返回 404。升级前已删除的记录无法补计。
 
 `POST /push` 支持 JSON 或 URL 编码的表单，`GET /push` 使用查询参数。两者均从 `Authorization: Bearer …` 读取凭证，正文大小上限 64 KiB。
 
 | 字段 | 规则 |
 | :--- | :--- |
 | `title` | 可选，最多 200 个字符 |
-| `content`、`description` | 正文与摘要合计 1 至 12,000 个字符。正文省略时使用摘要 |
+| `content`、`description` | 正文与摘要合计 1 至 12,000 个字符。只有摘要时，摘要同时填入正文，模板可读取两个字段，消息预览只展示一次 |
 | `render_mode` | `raw`（默认）、`markdown`、`code`，具体展示取决于通道 |
 | `channel` 或 `channels` | 省略时使用默认通道。`channel` 可传英文逗号分隔的通道名，`channels` 使用 JSON 数组，如 `["邮件","手机"]`。两者只能选一个 |
 | `to` | 可选，覆盖默认接收人。多个目标请参阅[通道规则](#通道与接收人) |
@@ -37,7 +39,31 @@ curl --fail-with-body "$base/api/message/status/$UUID" \
 
 **通道令牌** 在「推送通道」生成，只显示一次。调用时省略 `channel` 和 `to`，只向该通道或群组的预设接收人发送。轮换或撤销后旧令牌立即失效。
 
-**兼容接口** 支持 `GET /push/admin`、`POST /push/admin` 和 `/{推送令牌}.send`，可用 `short`、`desp`、`openid` 表示摘要、正文和接收人。`/push/admin` 也接受 `token` 参数。URL 可能被日志记录，优先使用请求头。
+**兼容接口** 支持 `GET /push/admin`、`POST /push/admin` 和 `/{推送令牌}.send`，可用 `short`、`desp`、`openid` 表示摘要、正文和接收人。仅提供 `title` 时将其转为正文。兼容接口的 JSON 请求会忽略未知字段及值为 `null` 的字段，已知字段仍校验类型。`/push` 仍严格校验字段。`/push/admin` 也接受 `token` 参数。URL 可能被日志记录，优先使用请求头。
+
+## 重试明确失败项
+
+同步响应和状态查询均保留 `results[].status` 的 `failed` 值，用 `failure_kind` 进一步区分。非失败项的 `failure_kind` 为 `null`。
+
+| `failure_kind` | 典型情形 | 处理方式 |
+| :--- | :--- | :--- |
+| `rejected` | 客户端离线、平台明确拒绝、HTTP 429 | 原因排除后可请求重试 |
+| `unknown` | 超时、HTTP 5xx、回执无法识别、投递时服务重启 | 先核对平台记录，避免重复投递 |
+| `partial` | Telegram 已发送部分分段、企业微信部分接收人无效 | 核对已送达部分，按需补发 |
+
+批次结束后，用原推送令牌发起空请求。服务仅将仍有记录、尚未重试过的 `rejected` 项按原通道、接收人和内容重新入队。重试需要开启记录保存，不能通过请求体改写目标。
+
+```sh
+curl --fail-with-body -X POST "$base/api/message/$UUID/retry" \
+  -H "Authorization: Bearer $PUSH_TOKEN"
+```
+
+成功返回 HTTP 202 和 `{"success":true,"uuid":"新批次 UUID","count":1}`。用新 UUID 查询本次结果。原记录保留原状态，`retry_uuid` 指向新批次。若请求响应丢失，可查询原批次确认是否已入队。并发请求只会为同一条记录创建一次重试。
+
+- 仅适用于升级后通过全局或通道令牌发送并保存的消息。控制台和入站 Webhook 产生的消息不支持此接口。
+- 请求体非空、UUID 格式错误或关闭记录保存时返回 400。令牌无效返回 401，查不到可见记录返回 404。
+- 批次未结束、没有可重试项、令牌与原请求不符或相关通道、群组已编辑或删除时返回 409。达到推送限额或队列已满时返回 429。
+- 服务重启后只继续处理尚未领取的排队任务。升级前的失败记录统一标记为 `unknown`。控制台「消息记录」可按失败类型筛选，核对后可手动编辑再发。
 
 ## Webhook
 
@@ -49,7 +75,11 @@ curl --fail-with-body "$HOOK_URL" \
   -d '{"repository":{"name":"Push"},"release":{"tag_name":"v1.2.0"}}'
 ```
 
-字段映射 `{"name":"repository.name","version":"release.tag_name"}` 配合模板 `{"title":"$name 发布新版本","content":"版本号 $version"}`，将生成一条标题为「Push 发布新版本」的消息。路径也支持 `items[0].name` 和 JSON Pointer。模板仅能设置 `title`、`description`、`content`、`url`、`render_mode`、`async`。任何持有地址的人都能触发投递，泄露后请立即轮换。
+字段映射 `{"name":"repository.name","version":"release.tag_name"}` 配合模板 `{"title":"$name 发布新版本","content":"版本号 $version"}`，将生成一条标题为「Push 发布新版本」的消息。模板仅能设置 `title`、`description`、`content`、`url`、`render_mode`、`async`。任何持有地址的人都能触发投递，泄露后请立即轮换。
+
+**提取与预览**　路径支持根节点 `$`、点分路径、数组下标（如 `items[0].name`）和 JSON Pointer（如 `/a~1b` 读取键 `a/b`）。每条点分路径可用一个 `#`。`alerts.#` 取数组长度，`alerts.#.status` 将各项的状态提取为 JSON 数组文本。保存时检查路径语法，缺少指定字段时拒绝该事件。暂不支持 GJSON 条件表达式。
+
+展开「用示例 JSON 预览消息」即可查看转换结果。管理接口 `POST /api/webhooks/preview` 需要控制台会话和 `X-Push-Client: web` 请求头。提交 `{"hook":{"name":"监控","channel_id":1,"enabled":true,"fields":{"n":"alerts.#"},"template":{"content":"告警数 $n"}},"payload":{"alerts":[{},{}]}}`，响应中的 `message.content` 为「告警数 2」，`async` 为 `false`。预览仅校验转换结果，不保存规则、不创建投递记录，也不测试通道连通性。
 
 **向外发送**　在「推送通道」选择 Webhook。默认 POST 一个含 `title`、`content`、`channel` 的 JSON 对象，接收端应返回 2xx。自定义请求模板支持 `$title`、`$description`、`$content`、`$url`、`$channel`、`$to`、`$uuid`。两类模板都只替换字符串值，字面量 `$` 写作 `$$`。
 
@@ -96,6 +126,6 @@ websocat -H="Authorization: Bearer $WS_KEY" \
 
 - **监听**　示例在 Docker 宿主机执行，远程调用时将 `127.0.0.1` 换成服务器 IP。镜像内监听 `0.0.0.0:3000`，默认映射至宿主机 `8976`。直接运行二进制默认监听 `127.0.0.1:3000`，可通过 `BIND_ADDR` 和 `PORT` 调整。外部系统回调时，通过同机 HTTPS 反向代理按需开放路径，避免记录令牌和请求体。
 - **出站**　默认禁止访问本地和私网目标。确需连接内网 Webhook、OneBot、Bark 或 SMTP 时才设置 `ALLOW_LOCAL_WEBHOOKS=1`。
-- **留存**　记录默认长期保存。设置保留天数后按小时清理，`0` 表示永久。关闭保存后仅支持同步外发，新消息无法查询状态或分享。清理会跳过排队和发送中的任务。
+- **留存**　记录默认长期保存。设置保留天数后按小时清理，`0` 表示永久。关闭保存前须将默认通道改为外部通道或不含本地收件箱的群组。关闭后仅支持同步外发，新消息无法查询状态、重试或分享。清理会跳过排队和发送中的任务。
 - **分享**　默认关闭。启用并设置服务地址后，持有 `/message/{随机密钥}` 链接的人可阅读对应消息。关闭分享或更换地址会撤销已有链接。
 - **升级**　先停服备份完整的 `DATA_DIR`（容器内为 `/data`），再用新镜像挂载同一目录（默认 `./data`）。服务会自动升级 SQLite。回退时恢复升级前的备份和原镜像。

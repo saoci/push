@@ -168,6 +168,13 @@ impl Db {
         }
         self.run(move |db| {
             let tx = db.transaction()?;
+            if !cfg.persist {
+                let default =
+                    tx.query_row("SELECT id FROM channels WHERE is_default=1", [], |r| {
+                        r.get(0)
+                    })?;
+                channels::check_default_storage(&tx, &by_id(&tx, default)?)?;
+            }
             if !cfg.share || cfg.base_url != read_settings(&tx)?.base_url {
                 tx.execute("UPDATE messages SET link=NULL WHERE link IS NOT NULL", [])?;
             }

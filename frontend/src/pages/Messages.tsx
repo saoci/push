@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { MessageBody } from "../components/MessageBody"
 import { CopyValue } from "../components/Secrets"
 import { RowLoading } from "../components/Loading"
-import { Button, Input, LayerCard, LayerDialog as Dialog, Select, Table } from "@cloudflare/kumo"
+import { Button, Checkbox, Input, LayerCard, LayerDialog as Dialog, Select, Table } from "@cloudflare/kumo"
 import { ArrowRight, CaretLeft, CaretRight, Tray, Trash } from "@phosphor-icons/react"
 import { api, reason, useRemote, type History, type Message, type Channel } from "../api"
 import { Alert, ChannelName, StatusBadge, statusLabels, timestamp } from "../components/Common"
@@ -27,6 +27,7 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
   const [status, setStatus] = useState("all")
   const [page, setPage] = useState(1)
   const [term, setTerm] = useState("")
+  const [confirmed, confirm] = useState(false)
   useEffect(() => {
     const id = setTimeout(() => {
       setTerm(search.trim())
@@ -44,6 +45,9 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
   const active = channels.find((c) => c.id === detail?.channel_id && c.enabled)
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 20))
   const recordId = detail?.id
+  useEffect(() => {
+    confirm(false)
+  }, [recordId])
   useEffect(() => {
     if (!recordId) return
     let active = true
@@ -87,6 +91,7 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
     }
   }
   const finished = detail?.status === "failed" || detail?.status === "success"
+  const uncertain = detail?.failure_kind === "unknown" || detail?.failure_kind === "partial"
   return (
     <>
       {notice && (
@@ -119,7 +124,7 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
               <Select<string>
                 aria-label="筛选状态"
                 value={status}
-                items={{ all: "全部状态", ...statusLabels }}
+                items={{ all: "全部状态", ...statusLabels, failed: "全部失败项" }}
                 onValueChange={(v) => {
                   if (v) {
                     setStatus(v)
@@ -175,7 +180,7 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
                         <ChannelName kind={msg.kind} name={msg.channel} />
                       </Table.Cell>
                       <Table.Cell>
-                        <StatusBadge status={msg.status} />
+                        <StatusBadge message={msg} />
                       </Table.Cell>
                       <Table.Cell>{timestamp(msg.created_at)}</Table.Cell>
                       <Table.Cell>
@@ -229,12 +234,13 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
               <div className="fields">
                 <div className="inline-item wrap-items">
                   <ChannelName kind={detail.kind} name={detail.channel} />
-                  <StatusBadge status={detail.status} />
+                  <StatusBadge message={detail} />
                   <time>{timestamp(detail.created_at)}</time>
                 </div>
                 <MessageBody message={detail} />
                 {detail.to && <p>接收人　{detail.to}</p>}
                 {detail.uuid && <CopyValue label="批次 UUID" value={detail.uuid} />}
+                {detail.retry_uuid && <CopyValue label="重试批次 UUID" value={detail.retry_uuid} />}
                 {detail.share_url && <CopyValue label="分享链接" value={detail.share_url} />}
                 <div>
                   <Button
@@ -251,14 +257,21 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
                   </Button>
                 </div>
                 <Alert text={detail.error || ""} />
-                {!active && <p className="muted">原通道已删除或停用。</p>}
+                {!active && <p className="muted">原通道当前不可用。</p>}
+                {active && (uncertain || detail.retry_uuid) && (
+                  <Checkbox
+                    label="消息可能已送达。我已核对接收情况，仍需编辑后发送。"
+                    checked={confirmed}
+                    onCheckedChange={confirm}
+                  />
+                )}
                 {active && active.name !== detail.channel && <p>通道已更名为「{active.name}」。</p>}
               </div>
             )}
           </Dialog.Body>
           <Dialog.Actions dismissLabel="关闭">
             <Dialog.Action
-              disabled={!active || !finished}
+              disabled={!active || !finished || (!!(uncertain || detail?.retry_uuid) && !confirmed)}
               onClick={() => {
                 if (detail && active) {
                   inspect(undefined)

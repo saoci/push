@@ -32,7 +32,7 @@ fn markdown(text: &str) -> String {
 
 pub fn content(body: &Body) -> String {
     let mut html = String::new();
-    if !body.description.is_empty() {
+    if !body.summary().is_empty() {
         html.push_str(&format!(
             "<p>{}</p>",
             escape(&body.description).replace('\n', "<br>")

@@ -64,9 +64,12 @@ pub async fn send(ch: &Channel, m: &Message, local: bool) -> Delivery<()> {
     if !cfg.username.is_empty() {
         smtp = smtp.credentials(Credentials::new(cfg.username.clone(), ch.secret.clone()));
     }
-    smtp.build()
-        .send(email)
-        .await
-        .map_err(|_| "邮件投递失败，请检查 SMTP、TLS 和收件地址")?;
+    smtp.build().send(email).await.map_err(|e| {
+        if e.is_transient() || e.is_permanent() {
+            super::Failure::from("邮件被拒绝，请检查 SMTP 设置和收件地址")
+        } else {
+            super::Failure::Unknown("邮件投递未确认，请核对 SMTP 服务记录".into())
+        }
+    })?;
     Ok(())
 }

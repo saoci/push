@@ -75,6 +75,7 @@ fn router(state: Shared) -> Router {
                 .delete(api::github::unbind),
         )
         .route("/webhooks", get(api::hooks::list).post(api::hooks::create))
+        .route("/webhooks/preview", post(api::hooks::preview))
         .route(
             "/webhooks/{id}",
             put(api::hooks::update).delete(api::hooks::delete),
@@ -109,6 +110,7 @@ fn router(state: Shared) -> Router {
             get(api::push::compatible).post(api::push::compatible),
         )
         .route("/api/message/status/{uuid}", get(api::push::status))
+        .route("/api/message/{uuid}/retry", post(api::push::retry))
         .nest("/api", admin)
         .route("/api/session", get(auth::session).post(auth::login))
         .route(

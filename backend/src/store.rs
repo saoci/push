@@ -40,6 +40,8 @@ pub struct Message {
     pub created_at: i64,
     pub status: String,
     pub error: Option<String>,
+    pub failure_kind: Option<String>,
+    pub retry_uuid: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -89,6 +91,8 @@ fn message(row: &sql::Row) -> sql::Result<Message> {
             row.get("status")?
         },
         error: row.get("error")?,
+        failure_kind: row.get("failure_kind")?,
+        retry_uuid: row.get("retry_uuid")?,
     })
 }
 
@@ -113,14 +117,19 @@ impl Db {
         db.call(|db| {
             db.execute_batch(include_str!("schema.sql"))?;
             let tx = db.transaction()?;
-            match tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
-                0 => tx.execute_batch(include_str!("store/expand.sql"))?,
-                1 => (),
-                _ => return Err(sql::Error::InvalidQuery),
+            let version = tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
+            if !(0..=2).contains(&version) {
+                return Err(sql::Error::InvalidQuery);
+            }
+            if version == 0 {
+                tx.execute_batch(include_str!("store/expand.sql"))?;
+            }
+            if version < 2 {
+                tx.execute_batch(include_str!("store/outcomes.sql"))?;
             }
             // Only never-claimed queue items are safe to resume.
             tx.execute(
-                "UPDATE messages SET status='failed',error='服务重启，投递结果未知'
+                "UPDATE messages SET status='failed',failure_kind='unknown',error='服务重启，投递结果未知'
                  WHERE status='pending' AND queued=0",
                 [],
             )?;
@@ -150,7 +159,8 @@ impl Db {
             };
             let offset = i64::from(filter.page.saturating_sub(1)) * i64::from(limit);
             let cond = "FROM messages
-                WHERE (?1='' OR (queued=1 AND ?1='queued') OR (queued=0 AND status=?1))
+                WHERE (?1='' OR (queued=1 AND ?1='queued') OR (queued=0 AND status=?1)
+                       OR failure_kind=?1)
                 AND (?2='' OR instr(title,?2)>0 OR instr(content,?2)>0 OR instr(channel,?2)>0
                     OR instr(description,?2)>0 OR batch=?2 OR CAST(id AS TEXT)=?2)";
             let total = db.query_row(

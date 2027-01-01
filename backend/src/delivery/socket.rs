@@ -45,7 +45,8 @@ impl Clients {
         let (sent, done) = oneshot::channel();
         sink.try_send(Packet { body, sent })
             .map_err(|_| "WebSocket 客户端忙或已离线")?;
-        done.await.map_err(|_| "WebSocket 消息发送失败".into())
+        done.await
+            .map_err(|_| super::Failure::Unknown("WebSocket 写入中断，结果未知".into()))
     }
 }
 

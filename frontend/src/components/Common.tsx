@@ -9,7 +9,7 @@ import telegram from "../logos/telegram.svg"
 import tencent from "../logos/tencentcloud.svg"
 import wechat from "../logos/wechat.svg"
 import wecom from "../logos/wecom.svg"
-import type { Kind, Status } from "../api"
+import type { Kind, Message } from "../api"
 
 export const types = {
   inbox: "本地收件箱",
@@ -64,10 +64,20 @@ export function ChannelLogo({ kind, size = 19 }: { kind: Kind; size?: number }) 
   )
 }
 
-export const statusLabels = { success: "成功", failed: "失败", pending: "发送中", queued: "排队中" }
+export const statusLabels = {
+  success: "成功",
+  failed: "失败",
+  pending: "发送中",
+  queued: "排队中",
+  rejected: "明确失败",
+  unknown: "结果未知",
+  partial: "部分送达",
+}
 const variants = {
   success: "success",
   failed: "error",
+  unknown: "secondary",
+  partial: "secondary",
   pending: "secondary",
   queued: "info",
 } as const
@@ -90,10 +100,12 @@ export function ChannelName({ kind, name }: { kind: Kind; name?: string }) {
   )
 }
 
-export function StatusBadge({ status }: { status: Status }) {
+export function StatusBadge({ message }: { message: Message }) {
+  const status = message.failure_kind ?? message.status
+  const style = status === "rejected" ? "failed" : status
   return (
-    <Badge className="push-badge" variant={variants[status]}>
-      <span className={"dot " + status} />
+    <Badge className="push-badge" variant={variants[style]}>
+      <span className={"dot " + style} />
       {statusLabels[status]}
     </Badge>
   )

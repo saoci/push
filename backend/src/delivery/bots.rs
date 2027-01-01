@@ -173,8 +173,8 @@ pub async fn send(ch: &Channel, m: &Message, local: bool) -> Delivery<()> {
     }
     let check = !matches!(ch.kind.as_str(), "webhook" | "discord");
     let reply = transport::read(req, check).await?;
-    if check && !accepted(&ch.kind, &reply) {
-        return Err(super::REJECTED.into());
+    if check {
+        accepted(&ch.kind, &reply)?;
     }
     Ok(())
 }

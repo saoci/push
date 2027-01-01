@@ -26,7 +26,7 @@ impl Text {
             t.spans.push(("bold", 0, t.units, None));
             t.push("\n")
         }
-        if !m.description.is_empty() {
+        if !m.summary().is_empty() {
             t.push(&m.description);
             t.push("\n\n")
         }
@@ -134,12 +134,17 @@ pub async fn send(ch: &Channel, m: &Message) -> Delivery<()> {
     ))?;
     let client = transport::client(&url, false).await?;
     for (i, part) in payloads(ch, m).into_iter().enumerate() {
-        let response = transport::read(client.post(url.clone()).json(&part), true).await;
+        let response = transport::read(client.post(url.clone()).json(&part), true)
+            .await
+            .and_then(|reply| accepted("telegram", &reply));
         match response {
-            Ok(reply) if accepted("telegram", &reply) => (),
-            _ if i > 0 => return Err(format!("前 {i} 段已发送，后续分段投递失败，请勿整条重发")),
+            Ok(()) => (),
+            Err(_) if i > 0 => {
+                return Err(super::Failure::Partial(format!(
+                    "前 {i} 段已发送，后续分段未确认，请勿整条重发"
+                )));
+            }
             Err(e) => return Err(e),
-            _ => return Err(super::REJECTED.into()),
         }
     }
     Ok(())

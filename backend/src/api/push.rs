@@ -25,7 +25,7 @@ pub struct Report {
 
 pub type Reply = (StatusCode, Json<Report>);
 
-async fn parse(app: &Shared, req: Request) -> Result<Input> {
+async fn parse(app: &Shared, req: Request, legacy: bool) -> Result<Input> {
     let (parts, body) = req.into_parts();
     if parts.method == Method::GET {
         return serde_urlencoded::from_str(parts.uri.query().unwrap_or_default())
@@ -46,6 +46,31 @@ async fn parse(app: &Shared, req: Request) -> Result<Input> {
         .await
         .map_err(|_| Error(StatusCode::PAYLOAD_TOO_LARGE, "请求体过大"))?;
     match mime.as_str() {
+        "application/json" if legacy => {
+            let mut fields: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_slice(&bytes).map_err(|_| invalid("JSON 字段错误"))?;
+            fields.retain(|name, value| {
+                !value.is_null()
+                    && matches!(
+                        name.as_str(),
+                        "title"
+                            | "content"
+                            | "description"
+                            | "desp"
+                            | "short"
+                            | "url"
+                            | "to"
+                            | "openid"
+                            | "channel"
+                            | "channels"
+                            | "token"
+                            | "async"
+                            | "render_mode"
+                            | "format"
+                    )
+            });
+            serde_json::from_value(fields.into()).map_err(|_| invalid("JSON 字段错误"))
+        }
         "application/json" => serde_json::from_slice(&bytes).map_err(|_| invalid("JSON 字段错误")),
         "application/x-www-form-urlencoded" => {
             serde_urlencoded::from_bytes(&bytes).map_err(|_| invalid("表单字段错误"))
@@ -58,13 +83,13 @@ async fn parse(app: &Shared, req: Request) -> Result<Input> {
 }
 
 pub async fn admin(State(app): State<Shared>, req: Request) -> Result<Reply> {
-    let input = parse(&app, req).await?;
+    let input = parse(&app, req, false).await?;
     dispatch(app, Scope::All, input.normalize(false)?).await
 }
 
 pub async fn send(State(app): State<Shared>, req: Request) -> Result<Reply> {
     let scope = auth::authorize(&app, auth::credential(req.headers()).ok_or(auth::DENIED)?)?;
-    let input = parse(&app, req).await?;
+    let input = parse(&app, req, false).await?;
     if input.token.is_some() {
         return Err(invalid("请仅在 Authorization 请求头传递令牌"));
     }
@@ -77,7 +102,6 @@ pub async fn compatible(State(app): State<Shared>, req: Request) -> Result<Respo
         .path()
         .strip_prefix('/')
         .and_then(|p| p.strip_suffix(".send"));
-    let is_sendkey = path.is_some();
     let key = path
         .or_else(|| auth::credential(req.headers()))
         .map(str::to_owned)
@@ -89,11 +113,10 @@ pub async fn compatible(State(app): State<Shared>, req: Request) -> Result<Respo
                 })?
                 .remove("token")
         });
-    let mut input = parse(&app, req).await?;
+    let mut input = parse(&app, req, true).await?;
     let key = key.or(input.token.take()).ok_or(auth::DENIED)?;
     let scope = auth::authorize(&app, &key)?;
-    if is_sendkey
-        && input.content.is_empty()
+    if input.content.is_empty()
         && input.desp.is_empty()
         && input.description.is_empty()
         && input.short.is_empty()
@@ -191,15 +214,38 @@ pub async fn dispatch(app: Shared, scope: Scope, plan: Plan) -> Result<Reply> {
     Ok((status, Json(report)))
 }
 
+pub async fn retry(
+    State(app): State<Shared>,
+    Path(uuid): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<serde_json::Value>)> {
+    let scope = auth::authorize(&app, auth::credential(&headers).ok_or(auth::DENIED)?)?;
+    if !body.is_empty() || uuid::Uuid::parse_str(&uuid).is_err() {
+        return Err(invalid("请提供批次 UUID，重试不接受请求体"));
+    }
+    let guard = app.runtime.stop.subscribe();
+    if *guard.borrow() {
+        return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
+    }
+    let (uuid, count) = app.db.retry(scope, uuid).await?;
+    app.runtime.changed();
+    app.runtime.wake.notify_waiters();
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"success":true,"uuid":uuid,"count":count})),
+    ))
+}
+
 pub async fn status(
     State(app): State<Shared>,
     Path(uuid): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<serde_json::Value>> {
     let scope = auth::authorize(&app, auth::credential(&headers).ok_or(auth::DENIED)?)?;
-    let messages = app.db.status(scope, uuid.clone()).await?;
-    let mut status = 2;
-    for m in &messages {
+    let report = app.db.status(scope, uuid.clone()).await?;
+    let mut status = if report.removed_failed > 0 { 3 } else { 2 };
+    for m in &report.items {
         if m.status == "queued" {
             status = 4;
             break;
@@ -211,11 +257,16 @@ pub async fn status(
             status = 3
         }
     }
-    let results = messages
+    let results = report
+        .items
         .iter()
-        .map(|m| json!({"id":m.id,"channel":m.channel,"status":m.status,"error":m.error}))
+        .map(|m| {
+            json!({"id":m.id,"channel":m.channel,"status":m.status,"error":m.error,
+            "failure_kind":m.failure_kind,"retry_uuid":m.retry_uuid})
+        })
         .collect::<Vec<_>>();
     Ok(Json(
-        json!({"success":true,"status":status,"uuid":uuid,"results":results}),
+        json!({"success":true,"status":status,"uuid":uuid,"results":results,
+            "removed":report.removed,"removed_failed":report.removed_failed}),
     ))
 }

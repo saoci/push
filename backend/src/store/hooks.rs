@@ -42,22 +42,54 @@ fn read(r: &sql::Row) -> sql::Result<Entry> {
     })
 }
 
-// Dotted names and array indices cover common alert payloads. Use JSON
-// Pointer for keys containing dots, brackets or slashes.
-fn extract<'a>(source: &'a Value, path: &str) -> Option<&'a Value> {
-    if path == "$" {
-        return Some(source);
-    }
+// Validate the grammar on save as well as on delivery. JSON Pointer is
+// the escape hatch for object keys containing reserved characters.
+fn path_parts(path: &str) -> Result<Vec<&str>> {
+    let bad = || invalid("字段路径无效，请使用点分路径、数字下标、单个 # 或 JSON Pointer");
+    let mut parts = Vec::new();
     if path.starts_with('/') {
-        return source.pointer(path);
+        if path.split('~').skip(1).any(|s| !s.starts_with(['0', '1'])) {
+            return Err(bad());
+        }
+        return Ok(parts);
     }
-    let path = path
+    if path == "$" {
+        return Ok(parts);
+    }
+    let mut projection = false;
+    for (i, part) in path
         .strip_prefix("$.")
         .unwrap_or(path)
-        .replace('[', ".")
-        .replace(']', "");
-    let mut value = source;
-    for part in path.split('.') {
+        .split('.')
+        .enumerate()
+    {
+        let mut chunks = part.split('[');
+        let name = chunks.next().ok_or_else(bad)?;
+        if name == "#" && !projection {
+            projection = true;
+        } else if name == "#"
+            || name.starts_with("#(")
+            || name.contains(']')
+            || (name.is_empty() && !(i == 0 && part.starts_with('[')))
+        {
+            return Err(bad());
+        }
+        if !name.is_empty() {
+            parts.push(name);
+        }
+        for chunk in chunks {
+            let index = chunk.strip_suffix(']').ok_or_else(bad)?;
+            if !index.bytes().all(|b| b.is_ascii_digit()) || index.parse::<usize>().is_err() {
+                return Err(bad());
+            }
+            parts.push(index);
+        }
+    }
+    Ok(parts)
+}
+
+fn lookup<'a>(mut value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    for &part in path {
         value = if value.is_array() {
             value.get(part.parse::<usize>().ok()?)?
         } else {
@@ -67,8 +99,35 @@ fn extract<'a>(source: &'a Value, path: &str) -> Option<&'a Value> {
     Some(value)
 }
 
+fn extract(source: &Value, path: &str) -> Result<String> {
+    let missing = || invalid("请求缺少提取规则指定的字段，或字段类型不匹配");
+    let parts = path_parts(path)?;
+    let value = if path.starts_with('/') {
+        source.pointer(path).ok_or_else(missing)?
+    } else if let Some(index) = parts.iter().position(|part| *part == "#") {
+        let items = lookup(source, &parts[..index])
+            .and_then(Value::as_array)
+            .ok_or_else(missing)?;
+        let tail = &parts[index + 1..];
+        if tail.is_empty() {
+            return Ok(items.len().to_string());
+        }
+        let values = items
+            .iter()
+            .map(|v| lookup(v, tail).ok_or_else(missing))
+            .collect::<Result<Vec<_>>>()?;
+        return serde_json::to_string(&values).map_err(|_| invalid("无法提取数组"));
+    } else {
+        lookup(source, &parts).ok_or_else(missing)?
+    };
+    Ok(value
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| value.to_string()))
+}
+
 impl Hook {
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty()
             || self.name.chars().count() > 48
             || self.fields.len() > 32
@@ -78,6 +137,9 @@ impl Hook {
                 .any(|(key, path)| !template::valid_key(key) || path.is_empty() || path.len() > 256)
         {
             return Err(invalid("请检查接口名与字段提取路径，最多 32 个变量"));
+        }
+        for path in self.fields.values() {
+            path_parts(path)?;
         }
         let obj = self
             .template
@@ -108,11 +170,7 @@ impl Hook {
         let mut vars = Vars::new();
         let mut total = 0;
         for (key, path) in &self.fields {
-            let field = extract(doc, path).ok_or_else(|| invalid("请求缺少提取规则指定的字段"))?;
-            let value = field
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| field.to_string());
+            let value = extract(doc, path)?;
             total += value.len();
             if total > 131072 {
                 return Err(invalid("提取结果过大"));

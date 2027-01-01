@@ -1,4 +1,4 @@
-use super::{Delivery, Url, host, permitted};
+use super::{Delivery, Failure, Url, host, permitted};
 use reqwest::{Client, RequestBuilder, redirect};
 use serde_json::Value;
 use std::{net::SocketAddr, time::Duration};
@@ -43,24 +43,38 @@ pub async fn get(url: Url) -> Delivery<Value> {
 pub async fn read(req: RequestBuilder, json: bool) -> Delivery<Value> {
     let mut resp = req.send().await.map_err(|e| {
         if e.is_timeout() {
-            "目标服务超时，结果未知"
+            Failure::Unknown("目标服务超时，结果未知".into())
+        } else if e.is_connect() {
+            Failure::from("无法连接到目标服务")
         } else {
-            "无法连接到目标服务"
+            Failure::Unknown("与目标服务的连接中断，结果未知".into())
         }
     })?;
     if !resp.status().is_success() {
-        return Err(format!("目标服务返回 HTTP {}", resp.status().as_u16()));
+        let code = resp.status().as_u16();
+        let reason = format!("目标服务返回 HTTP {code}");
+        return Err(
+            if resp.status().is_client_error() && !matches!(code, 408 | 409) {
+                Failure::Rejected(reason)
+            } else {
+                Failure::Unknown(reason)
+            },
+        );
     }
     if !json {
         return Ok(Value::Null);
     }
     // Responses can contain credentials. Never include raw URLs or bodies in errors.
     let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|_| "读取响应失败")? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| Failure::Unknown("读取响应失败".into()))?
+    {
         if buf.len() + chunk.len() > 262144 {
-            return Err("响应过大".into());
+            return Err(Failure::Unknown("响应过大".into()));
         }
         buf.extend_from_slice(&chunk)
     }
-    serde_json::from_slice(&buf).map_err(|_| "响应格式异常".into())
+    serde_json::from_slice(&buf).map_err(|_| Failure::Unknown("响应格式异常".into()))
 }

@@ -20,13 +20,14 @@ import {
   Prohibit,
   Power,
 } from "@phosphor-icons/react"
-import { api, reason, type Channel, type Kind, type Member, type Report } from "../api"
+import { api, needsInbox, reason, type Channel, type Kind, type Member, type Report } from "../api"
 import { Alert, ChannelLogo, ChannelName, types, timestamp } from "../components/Common"
 import { ChannelFields, GroupFields, channelValues } from "../components/ChannelFields"
 import { OneTimeKey } from "../components/Secrets"
 
 type Props = {
   channels: Channel[]
+  persist: boolean
   onChange: () => void
   send: (channel: Channel) => void
   onReport: (r: Report | null) => void
@@ -41,7 +42,7 @@ const prompts = {
   revoke: ["撤销通道令牌", "使用该令牌的脚本将无法再推送消息。", "撤销"],
 }
 type Action = { kind: keyof typeof prompts; ch: Channel }
-export default function Channels({ channels, onChange, send, onReport }: Props) {
+export default function Channels({ channels, persist, onChange, send, onReport }: Props) {
   const [open, setOpen] = useState(false)
   const [editing, edit] = useState<Channel>()
   const [kind, setKind] = useState<Kind>("webhook")
@@ -136,6 +137,7 @@ export default function Channels({ channels, onChange, send, onReport }: Props) 
           {visible.length === 0 && <div className="empty">没有匹配的通道</div>}
           {visible.map((ch) => {
             const url = "channels/" + ch.id
+            const unavailable = !persist && needsInbox(ch, channels)
             const info =
               ch.kind === "inbox"
                 ? "仅在消息记录中保存"
@@ -151,6 +153,7 @@ export default function Channels({ channels, onChange, send, onReport }: Props) 
                       <strong>{ch.name}</strong>
                       {ch.is_default && <Badge variant="info">默认</Badge>}
                       {!ch.enabled && <Badge variant="secondary">已停用</Badge>}
+                      {unavailable && <Badge variant="secondary">需开启记录</Badge>}
                       {ch.has_token && (
                         <span title="已启用独立令牌">
                           <Key size={15} aria-label="已启用独立令牌" />
@@ -164,7 +167,7 @@ export default function Channels({ channels, onChange, send, onReport }: Props) 
                   <Button
                     title="发送一条真实测试消息"
                     aria-label={"测试 " + ch.name}
-                    disabled={!ch.enabled || !!busy}
+                    disabled={!ch.enabled || unavailable || !!busy}
                     loading={busy === url + "/test"}
                     onClick={() =>
                       void run(url + "/test", async () =>
@@ -177,7 +180,7 @@ export default function Channels({ channels, onChange, send, onReport }: Props) 
                   <Button
                     title="发送消息"
                     aria-label={"发送到 " + ch.name}
-                    disabled={!ch.enabled}
+                    disabled={!ch.enabled || unavailable}
                     shape="square"
                     variant="ghost"
                     icon={PaperPlaneTilt}
@@ -213,7 +216,7 @@ export default function Channels({ channels, onChange, send, onReport }: Props) 
                         </Menu.Label>
                         <Menu.Item
                           icon={Star}
-                          disabled={ch.is_default || !ch.enabled}
+                          disabled={ch.is_default || !ch.enabled || unavailable}
                           onClick={() => void run(url, () => api(url + "/default", "PUT"))}
                         >
                           设为默认

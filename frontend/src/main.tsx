@@ -6,6 +6,7 @@ import { ArrowClockwise, GithubLogo, PaperPlaneTilt, X } from "@phosphor-icons/r
 import { Navigation, NavigationProvider, NavigationToggle, pages } from "./components/Navigation"
 import {
   api,
+  needsInbox,
   reason,
   startGithub,
   useRemote,
@@ -14,8 +15,9 @@ import {
   type LoginMethods,
   type Report,
   type Session,
+  type Settings as Preferences,
 } from "./api"
-import { Alert, Brand } from "./components/Common"
+import { Alert, Brand, statusLabels } from "./components/Common"
 import { Composer } from "./components/Composer"
 import { Trend } from "./components/Trend"
 import { useLive } from "./hooks/useLive"
@@ -62,11 +64,14 @@ function Console({
   const live = useLive(useCallback(() => updateFeed((n) => n + 1), []))
   const recordsVersion = feed + revision
   const { data: channels = [], error, loading } = useRemote<Channel[]>("channels", revision)
+  const preferences = useRemote<Preferences>("settings", revision)
+  const persist = preferences.data?.persist ?? true
+  const usable = persist ? channels : channels.filter((c) => !needsInbox(c, channels))
   const [draft, compose] = useState<Draft | null>(null)
   const [report, show] = useState<Report | null>(null)
   const [logoutError, setLogoutError] = useState("")
   const [exiting, setExiting] = useState(false)
-  const selected = channels.find((c) => c.is_default)
+  const selected = usable.find((c) => c.is_default)
   const failures = report?.results.filter((r) => r.status === "failed") ?? []
 
   useEffect(() => {
@@ -95,7 +100,7 @@ function Console({
     compose({
       channels: ch ? [ch.name] : [],
       title: m?.title ?? "",
-      content: m?.content ?? "",
+      content: m && m.content !== m.description ? m.content : "",
       description: m?.description ?? "",
       to: m?.to ?? "",
       url: m?.url ?? "",
@@ -103,7 +108,7 @@ function Console({
     })
   }
   const historyProps = {
-    channels,
+    channels: usable,
     revision: recordsVersion,
     live,
     refresh,
@@ -140,7 +145,10 @@ function Console({
             发送消息
           </Button>
         </header>
-        <Alert text={error || logoutError || (page === 5 ? authError : "")} />
+        <Alert text={error || logoutError || (page === 5 ? authError : preferences.error)} />
+        {!persist && !selected && channels.length > 0 && (
+          <Alert text="当前默认通道需要本地收件箱，请修改默认通道或开启消息记录。" />
+        )}
         {report && (
           <div role="status" className={"notice " + (report.success ? "positive" : "negative")}>
             <div>
@@ -150,12 +158,12 @@ function Console({
                   ? "已成功发送到 " + report.results.length + " 个通道"
                   : "成功 " +
                     (report.results.length - failures.length) +
-                    " 个，失败 " +
+                    " 个，未确认成功 " +
                     failures.length +
                     " 个"}
               {failures.map((msg) => (
-                <p key={msg.id}>
-                  {msg.channel} · {msg.error}
+                <p key={msg.channel_id}>
+                  {msg.channel} · {statusLabels[msg.failure_kind ?? msg.status]} · {msg.error}
                 </p>
               ))}
             </div>
@@ -184,17 +192,31 @@ function Console({
             (loading && !channels.length ? (
               <PanelLoading label="正在加载通道" />
             ) : (
-              <Channels channels={channels} onChange={refresh} send={start} onReport={show} />
+              <Channels
+                channels={channels}
+                persist={persist}
+                onChange={refresh}
+                send={start}
+                onReport={show}
+              />
             ))}
           {page === 2 && <Messages {...historyProps} />}
           {page === 3 && <Webhooks channels={channels} revision={revision} refresh={refresh} />}
           {page === 4 && <Guide />}
-          {page === 5 && <Settings revision={revision} refresh={refresh} />}
+          {page === 5 && (
+            <Settings
+              revision={revision}
+              refresh={refresh}
+              preferences={preferences}
+              needsHistory={channels.some((c) => c.is_default && needsInbox(c, channels))}
+            />
+          )}
         </Suspense>
       </main>
       <Composer
         draft={draft}
-        channels={channels}
+        channels={usable}
+        persist={persist}
         onClose={() => compose(null)}
         onSent={(r) => {
           show(r)
