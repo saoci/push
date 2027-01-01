@@ -43,7 +43,9 @@ struct App {
     auth: auth::Auth,
     github: api::github::Github,
     local_hooks: bool,
+    aliases: Vec<String>,
     capacity: Arc<Semaphore>,
+    backup_slots: Arc<Semaphore>,
     runtime: runtime::Runtime,
 }
 type Shared = Arc<App>;
@@ -51,8 +53,29 @@ type Shared = Arc<App>;
 fn router(state: Shared) -> Router {
     let admin = Router::new()
         .route("/session", delete(auth::logout))
+        .route("/backup/export", post(api::backup::export))
+        .route("/backup/preview", post(api::backup::preview))
+        .route("/backup/import", post(api::backup::restore))
+        .route("/tokens", get(api::tokens::list).post(api::tokens::create))
+        .route(
+            "/tokens/{id}",
+            put(api::tokens::update).delete(api::tokens::revoke),
+        )
+        .route("/tokens/{id}/rotate", post(api::tokens::rotate))
+        .route(
+            "/templates",
+            get(api::templates::list).post(api::templates::create),
+        )
+        .route(
+            "/templates/{id}",
+            put(api::templates::update).delete(api::templates::delete),
+        )
+        .route("/templates/preview", post(api::templates::preview))
         .route("/channels", get(api::channels).post(api::create))
         .route("/channels/{id}", put(api::update).delete(api::delete))
+        .route("/channels/{id}/copy", post(api::manage::copy_channel))
+        .route("/channels/enabled", put(api::manage::set_channels_enabled))
+        .route("/channels/connections", get(api::manage::connections))
         .route("/channels/{id}/default", put(api::set_default))
         .route(
             "/channels/{id}/token",
@@ -89,26 +112,34 @@ fn router(state: Shared) -> Router {
             "/messages/{id}",
             get(api::history::detail).delete(api::history::remove),
         )
+        .route(
+            "/messages/{id}/share",
+            put(api::history::share).delete(api::history::revoke),
+        )
+        .route("/batches/{uuid}", get(api::history::batch))
+        .route("/batches/{uuid}/retry", post(api::history::retry))
         .route("/message/stream", get(api::history::events))
         .route("/preview", post(api::history::preview))
         .route("/stats", get(api::stats))
+        .route("/stats/channels", get(api::history::breakdown))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::admin));
 
-    Router::new()
+    let mut public = Router::new();
+    for name in &state.aliases {
+        for path in [format!("/push/{name}"), format!("/push/{name}/")] {
+            public = public.route(
+                &path,
+                get(api::push::compatible).post(api::push::compatible),
+            );
+        }
+    }
+    public
         .route("/webhook/{key}", post(api::hooks::receive))
         .route(
             "/api/register_client/{channel}",
             get(delivery::socket::register),
         )
         .route("/push", get(api::push::send).post(api::push::send))
-        .route(
-            "/push/admin",
-            get(api::push::compatible).post(api::push::compatible),
-        )
-        .route(
-            "/push/admin/",
-            get(api::push::compatible).post(api::push::compatible),
-        )
         .route("/api/message/status/{uuid}", get(api::push::status))
         .route("/api/message/{uuid}/retry", post(api::push::retry))
         .nest("/api", admin)
@@ -213,9 +244,11 @@ async fn serve() -> std::result::Result<(), Box<dyn std::error::Error>> {
         auth,
         db,
         github: Default::default(),
+        aliases: api::compat::aliases(&env::var("PUSH_ALIASES").unwrap_or_default())?,
         local_hooks: env::var("ALLOW_LOCAL_WEBHOOKS").as_deref() == Ok("1"),
         capacity: Arc::new(Semaphore::new(32)),
-        runtime: Default::default(),
+        backup_slots: Arc::new(Semaphore::new(2)),
+        runtime: runtime::Runtime::with_proxies(&env::var("TRUSTED_PROXIES").unwrap_or_default())?,
     };
     println!(
         "Push {} listening on http://{}",

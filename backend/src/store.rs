@@ -1,4 +1,7 @@
+pub mod backup;
 pub mod hooks;
+pub mod templates;
+pub mod tokens;
 use crate::{Error, Result, internal, invalid};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -17,10 +20,11 @@ impl From<sql::Error> for Error {
     }
 }
 
+mod channel_ops;
 mod channels;
 mod dispatch;
 use crate::input::Body;
-pub use dispatch::Job;
+pub use dispatch::{BatchStatus, Job};
 const NO_MESSAGE: Error = Error(StatusCode::NOT_FOUND, "消息不存在");
 mod settings;
 pub use channels::{Channel, Edit};
@@ -42,23 +46,15 @@ pub struct Message {
     pub error: Option<String>,
     pub failure_kind: Option<String>,
     pub retry_uuid: Option<String>,
+    pub retry_of: Option<String>,
+    pub completed_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub diagnostic: Option<crate::delivery::Diagnostic>,
+    pub share_expires_at: Option<i64>,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub struct Filter {
-    pub status: String,
-    pub q: String,
-    pub page: u32,
-    pub limit: u32,
-}
-
-#[derive(Serialize)]
-pub struct History {
-    pub total: i64,
-    pub items: Vec<Message>,
-}
-
+mod history;
+pub use history::{Breakdown, Filter, History};
 #[derive(Serialize, Default, Clone)]
 pub struct Counts {
     pub total: i64,
@@ -66,10 +62,13 @@ pub struct Counts {
     pub failed: i64,
 }
 
-pub struct Db(Connection);
+pub struct Db {
+    connection: Connection,
+    limits: std::sync::Arc<crate::runtime::Limiter<(String, bool)>>,
+}
 
 fn message(row: &sql::Row) -> sql::Result<Message> {
-    Ok(Message {
+    let mut msg = Message {
         id: row.get("id")?,
         channel_id: row.get("channel_id")?,
         channel: row.get("channel")?,
@@ -93,7 +92,33 @@ fn message(row: &sql::Row) -> sql::Result<Message> {
         error: row.get("error")?,
         failure_kind: row.get("failure_kind")?,
         retry_uuid: row.get("retry_uuid")?,
-    })
+        retry_of: row.get("retry_of")?,
+        completed_at: row.get("completed_at")?,
+        duration_ms: row.get("duration_ms")?,
+        share_expires_at: row.get("share_expires_at")?,
+        diagnostic: None,
+    };
+    msg.diagnose();
+    Ok(msg)
+}
+
+impl Message {
+    fn diagnose(&mut self) {
+        self.diagnostic = self.failure_kind.as_deref().map(|failure| {
+            crate::delivery::diagnostic(
+                &self.kind,
+                failure,
+                self.error.as_deref().unwrap_or_default(),
+            )
+        });
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 impl std::ops::Deref for Message {
@@ -107,7 +132,7 @@ fn attach_share(m: &mut Message, cfg: &Settings) {
     m.share_url = m
         .share_url
         .take()
-        .filter(|_| cfg.share)
+        .filter(|_| cfg.share && m.share_expires_at.is_none_or(|t| t > now()))
         .map(|key| format!("{}/message/{key}", cfg.base_url));
 }
 
@@ -118,7 +143,7 @@ impl Db {
             db.execute_batch(include_str!("schema.sql"))?;
             let tx = db.transaction()?;
             let version = tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
-            if !(0..=2).contains(&version) {
+            if !(0..=5).contains(&version) {
                 return Err(sql::Error::InvalidQuery);
             }
             if version == 0 {
@@ -127,16 +152,30 @@ impl Db {
             if version < 2 {
                 tx.execute_batch(include_str!("store/outcomes.sql"))?;
             }
+            if version < 3 {
+                tx.execute_batch(include_str!("store/routing.sql"))?;
+                hooks::preserve_literal_fields(&tx)?;
+            }
+            if version < 4 {
+                tx.execute_batch(include_str!("store/templates.sql"))?;
+                tx.execute_batch(include_str!("store/access.sql"))?;
+            }
+            if version < 5 {
+                tx.execute_batch(include_str!("store/operations.sql"))?;
+            }
             // Only never-claimed queue items are safe to resume.
             tx.execute(
-                "UPDATE messages SET status='failed',failure_kind='unknown',error='服务重启，投递结果未知'
+                "UPDATE messages SET status='failed',failure_kind='unknown',completed_at=unixepoch(),error='服务重启，投递结果未知'
                  WHERE status='pending' AND queued=0",
                 [],
             )?;
             tx.commit()
         })
         .await?;
-        Ok(Self(db))
+        Ok(Self {
+            connection: db,
+            limits: Default::default(),
+        })
     }
 
     // One worker serializes writes without blocking Tokio while SQLite is busy.
@@ -144,42 +183,10 @@ impl Db {
         &self,
         f: impl FnOnce(&mut sql::Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.0
+        self.connection
             .call_raw(f)
             .await
             .map_err(|_| internal("数据库连接已关闭"))?
-    }
-
-    pub async fn history(&self, filter: Filter) -> Result<History> {
-        self.run(move |db| {
-            let limit = if filter.limit == 0 {
-                20
-            } else {
-                filter.limit.min(100)
-            };
-            let offset = i64::from(filter.page.saturating_sub(1)) * i64::from(limit);
-            let cond = "FROM messages
-                WHERE (?1='' OR (queued=1 AND ?1='queued') OR (queued=0 AND status=?1)
-                       OR failure_kind=?1)
-                AND (?2='' OR instr(title,?2)>0 OR instr(content,?2)>0 OR instr(channel,?2)>0
-                    OR instr(description,?2)>0 OR batch=?2 OR CAST(id AS TEXT)=?2)";
-            let total = db.query_row(
-                &format!("SELECT count(*) {cond}"),
-                params![filter.status, filter.q],
-                |r| r.get(0),
-            )?;
-            let sql = format!("SELECT * {cond} ORDER BY id DESC LIMIT ?3 OFFSET ?4");
-            let mut stmt = db.prepare(&sql)?;
-            let mut items = stmt
-                .query_map(params![filter.status, filter.q, limit, offset], message)?
-                .collect::<sql::Result<_>>()?;
-            let cfg = settings::read_settings(db)?;
-            for item in &mut items {
-                attach_share(item, &cfg);
-            }
-            Ok(History { total, items })
-        })
-        .await
     }
 
     pub async fn stats(&self, edges: Vec<i64>) -> Result<Vec<Counts>> {
@@ -222,9 +229,52 @@ impl Db {
             if !settings::read_settings(db)?.share || link.len() != 64 {
                 return Err(NO_MESSAGE);
             }
-            db.query_row("SELECT * FROM messages WHERE link=?", [link], message)
+            db.query_row("SELECT * FROM messages WHERE link=? AND (share_expires_at IS NULL OR share_expires_at>unixepoch())", [link], message)
                 .optional()?
                 .ok_or(NO_MESSAGE)
+        })
+        .await
+    }
+
+    pub async fn share(&self, id: i64, hours: Option<u32>) -> Result<Message> {
+        if hours.is_some_and(|hours| hours > 87600) {
+            return Err(invalid("分享有效期最多 87600 小时，0 表示长期有效"));
+        }
+        self.run(move |db| {
+            let tx = db.transaction()?;
+            let cfg = settings::read_settings(&tx)?;
+            if hours.is_some() && (!cfg.persist || !cfg.share) {
+                return Err(invalid("请先启用消息记录与分享"));
+            }
+            // claim() reads the current link. A replacement made before claim
+            // would get sent to the remote destination instead of the original.
+            if hours.is_some()
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND queued=1)",
+                    [id],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Err(Error(
+                    StatusCode::CONFLICT,
+                    "消息正在排队，请待开始投递后再生成分享链接",
+                ));
+            }
+            let key = hours.map(|_| crate::auth::random_key()).transpose()?;
+            let expires = hours
+                .filter(|&n| n > 0)
+                .map(|n| now() + i64::from(n) * 3600);
+            if tx.execute(
+                "UPDATE messages SET link=?,share_expires_at=? WHERE id=?",
+                params![key, expires, id],
+            )? == 0
+            {
+                return Err(NO_MESSAGE);
+            }
+            let mut m = tx.query_row("SELECT * FROM messages WHERE id=?", [id], message)?;
+            attach_share(&mut m, &cfg);
+            tx.commit()?;
+            Ok(m)
         })
         .await
     }

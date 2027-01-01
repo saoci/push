@@ -1,8 +1,12 @@
+pub mod backup;
+pub mod compat;
 pub mod github;
 pub mod history;
 pub mod hooks;
 pub mod manage;
 pub mod push;
+pub mod templates;
+pub mod tokens;
 use crate::{
     Result, Shared, invalid,
     store::{Channel, Counts, Edit, Filter, History},
@@ -22,10 +26,9 @@ pub async fn create(
     State(app): State<Shared>,
     Json(input): Json<Edit>,
 ) -> Result<(StatusCode, Json<Channel>)> {
-    Ok((
-        StatusCode::CREATED,
-        Json(app.db.save(None, input, app.local_hooks).await?),
-    ))
+    let ch = app.db.save(None, input, app.local_hooks).await?;
+    app.runtime.changed();
+    Ok((StatusCode::CREATED, Json(ch)))
 }
 
 pub async fn update(
@@ -36,19 +39,22 @@ pub async fn update(
     let disconnect = input.kind == "websocket" && (!input.enabled || !input.secret.is_empty());
     let ch = app.db.save(Some(id), input, app.local_hooks).await?;
     if disconnect {
-        app.runtime.clients.disconnect(id);
+        app.runtime.clients.reconfigure(&ch);
     }
+    app.runtime.changed();
     Ok(Json(ch))
 }
 
 pub async fn delete(State(app): State<Shared>, Path(id): Path<i64>) -> Result<StatusCode> {
     app.db.delete(id).await?;
-    app.runtime.clients.disconnect(id);
+    app.runtime.clients.forget(id);
+    app.runtime.changed();
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn set_default(State(app): State<Shared>, Path(id): Path<i64>) -> Result<StatusCode> {
     app.db.set_default(id).await?;
+    app.runtime.changed();
     Ok(StatusCode::NO_CONTENT)
 }
 

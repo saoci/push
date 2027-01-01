@@ -1,6 +1,6 @@
 use super::*;
+use crate::delivery::outbound::Http;
 use serde_json::Value;
-use std::collections::HashSet;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -16,6 +16,23 @@ pub struct Config {
     pub region: String,
     pub client: String,
     pub template: Option<Value>,
+    pub receipt: Option<crate::delivery::Receipt>,
+    pub http: Option<Http>,
+}
+
+// Config is serialized in full for storage and encrypted export only.
+fn public_config<S: serde::Serializer>(
+    config: &Config,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    if config.http.is_none() {
+        return config.serialize(serializer);
+    }
+    let mut public = config.clone();
+    if let Some(http) = &mut public.http {
+        http.redact();
+    }
+    public.serialize(serializer)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -43,11 +60,12 @@ pub struct Channel {
     pub is_default: bool,
     pub note: String,
     pub created_at: Option<i64>,
+    #[serde(serialize_with = "public_config")]
     pub config: Config,
     pub members: Vec<Member>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     pub name: String,
@@ -134,7 +152,7 @@ pub(super) fn check_default_storage(db: &sql::Connection, ch: &Channel) -> Resul
 }
 
 impl Edit {
-    fn merge(self, old: Channel) -> Result<Channel> {
+    pub(super) fn merge(self, old: Channel) -> Result<Channel> {
         let name = self.name.trim();
         if name.is_empty()
             || name.chars().count() > 48
@@ -149,6 +167,11 @@ impl Edit {
         if note.chars().count() > 180 {
             return Err(invalid("备注最多 180 个字符"));
         }
+        let moved = !self.secret.is_empty() && self.secret != old.secret;
+        let mut previous = old.config;
+        let http = previous.http.take();
+        let mut config = self.config.unwrap_or(previous);
+        config.http = Http::merge(config.http, http, moved)?;
         let secret = if self.clear_secret {
             if !matches!(self.kind.as_str(), "smtp" | "onebot") || !self.secret.is_empty() {
                 return Err(invalid("只能清除 SMTP 或 OneBot 的可选凭证"));
@@ -169,7 +192,7 @@ impl Edit {
                 self.target
             },
             signing_key: self.signing_key.unwrap_or(old.signing_key),
-            config: self.config.unwrap_or(old.config),
+            config,
             members: self.members.unwrap_or(old.members),
             enabled: self.enabled,
             is_default: old.is_default,
@@ -179,7 +202,7 @@ impl Edit {
     }
 }
 
-fn validate_members(db: &sql::Connection, ch: &Channel) -> Result<()> {
+pub(super) fn validate_members(db: &sql::Connection, ch: &Channel) -> Result<()> {
     if ch.kind != "group" {
         if !ch.members.is_empty() {
             return Err(invalid("仅通道群组支持成员"));
@@ -187,18 +210,19 @@ fn validate_members(db: &sql::Connection, ch: &Channel) -> Result<()> {
         return Ok(());
     }
     if !(1..=16).contains(&ch.members.len()) {
-        return Err(invalid("群组需包含 1 至 16 个通道"));
+        return Err(invalid("群组需包含 1 至 16 个投递目标"));
     }
-    let mut ids = HashSet::new();
+    let mut recipients = crate::delivery::Recipients::default();
     for m in &ch.members {
         let member = by_id(db, m.id)?;
-        if !ids.insert(m.id) || member.kind == "group" {
-            return Err(invalid("群组不能嵌套或包含重复成员"));
+        if member.kind == "group" || !recipients.insert(&member, &m.to)? {
+            return Err(invalid(
+                "群组不能嵌套或包含相同的投递目标。自定义 Webhook 需在模板中使用 $to 才能区分接收人",
+            ));
         }
         if ch.is_default && !member.enabled {
             return Err(invalid("默认群组中的所有成员都必须启用"));
         }
-        crate::delivery::validate_recipient(&member, &m.to)?;
     }
     Ok(())
 }
@@ -225,7 +249,7 @@ fn editable(db: &sql::Connection, id: i64, edit: &Edit) -> Result<Channel> {
     Ok(old)
 }
 
-fn write_channel(tx: &sql::Transaction, id: Option<i64>, ch: &Channel) -> Result<i64> {
+pub(super) fn write_channel(tx: &sql::Transaction, id: Option<i64>, ch: &Channel) -> Result<i64> {
     let config = serde_json::to_string(&ch.config).map_err(|_| invalid("配置格式错误"))?;
     let saved = if let Some(id) = id {
         tx.execute(
@@ -261,6 +285,34 @@ fn write_channel(tx: &sql::Transaction, id: Option<i64>, ch: &Channel) -> Result
     Ok(saved)
 }
 
+pub(super) fn save_channel(
+    tx: &sql::Transaction,
+    id: Option<i64>,
+    edit: Edit,
+    local: bool,
+) -> Result<Channel> {
+    let old = match id {
+        Some(id) => editable(tx, id, &edit)?,
+        None => Channel::default(),
+    };
+    let ch = edit.merge(old)?;
+    validate_members(tx, &ch)?;
+    if ch.is_default && !settings::read_settings(tx)?.persist {
+        check_default_storage(tx, &ch)?;
+    }
+    crate::delivery::validate(&ch, local)?;
+    let saved = write_channel(tx, id, &ch)?;
+    if id.is_some() && ch.kind != "group" {
+        // A change to the default recipient or $to template can merge two
+        // previously distinct members. Roll back the entire edit on conflict.
+        let mut owners = tx.prepare("SELECT DISTINCT owner_id FROM members WHERE member_id=?")?;
+        for owner in owners.query_map([saved], |row| row.get(0))? {
+            validate_members(tx, &by_id(tx, owner?)?)?;
+        }
+    }
+    by_id(tx, saved)
+}
+
 impl Db {
     pub async fn channels(&self) -> Result<Vec<Channel>> {
         self.run(|db| {
@@ -275,18 +327,7 @@ impl Db {
     pub async fn save(&self, id: Option<i64>, edit: Edit, local: bool) -> Result<Channel> {
         self.run(move |db| {
             let tx = db.transaction()?;
-            let old = match id {
-                Some(id) => editable(&tx, id, &edit)?,
-                None => Channel::default(),
-            };
-            let ch = edit.merge(old)?;
-            validate_members(&tx, &ch)?;
-            if ch.is_default && !settings::read_settings(&tx)?.persist {
-                check_default_storage(&tx, &ch)?;
-            }
-            crate::delivery::validate(&ch, local)?;
-            let saved = write_channel(&tx, id, &ch)?;
-            let result = by_id(&tx, saved)?;
+            let result = save_channel(&tx, id, edit, local)?;
             tx.commit()?;
             Ok(result)
         })

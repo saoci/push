@@ -1,14 +1,19 @@
 import { useEffect, useState } from "react"
 import { MessageBody } from "../components/MessageBody"
 import { CopyValue } from "../components/Secrets"
+import { BatchDetails, BatchState, DeliveryInfo } from "../components/BatchDetails"
+import { Sharing } from "../components/Sharing"
+import { HistoryFilters, emptyFilters, appendFilters } from "../components/HistoryFilters"
 import { RowLoading } from "../components/Loading"
 import { Button, Checkbox, Input, LayerCard, LayerDialog as Dialog, Select, Table } from "@cloudflare/kumo"
-import { ArrowRight, CaretLeft, CaretRight, Tray, Trash } from "@phosphor-icons/react"
+import { ArrowRight, CaretLeft, CaretRight, Funnel, Tray, Trash } from "@phosphor-icons/react"
 import { api, reason, useRemote, type History, type Message, type Channel } from "../api"
 import { Alert, ChannelName, StatusBadge, statusLabels, timestamp } from "../components/Common"
 
 interface Props {
   channels: Channel[]
+  filterChannels: Channel[]
+  shareHours: number | null
   revision: number
   live: boolean
   refresh: () => void
@@ -16,7 +21,14 @@ interface Props {
   resend: (msg: Message, channel: Channel) => void
 }
 
-export function Messages({ channels, revision, more, resend, live, refresh }: Props) {
+export function Messages({ channels, filterChannels, shareHours, revision, more, resend, live, refresh }: Props) {
+  const [grouped, group] = useState(false)
+  const [batch, openBatch] = useState("")
+  const [advanced, expand] = useState(false)
+  const [filters, filter] = useState(emptyFilters)
+  const [resetKey, resetForm] = useState(0)
+  const [filterError, warn] = useState("")
+  const filterCount = Object.entries(filters).filter(([key, value]) => value !== emptyFilters[key as keyof typeof emptyFilters]).length
   const [detail, inspect] = useState<Message>()
   const [remove, ask] = useState<Message | "clear">()
   const [problem, setProblem] = useState("")
@@ -41,6 +53,8 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
     q: term,
     status: status === "all" ? "" : status,
   })
+  if (grouped) params.set("grouped", "true")
+  appendFilters(params, filters)
   const { data, error, loading } = useRemote<History>("messages?" + params, revision)
   const active = channels.find((c) => c.id === detail?.channel_id && c.enabled)
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 20))
@@ -113,7 +127,7 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
               </button>
             </>
           ) : (
-            <div className="filters">
+            <div className="filters history-filters">
               <Input
                 aria-label="搜索消息"
                 type="search"
@@ -131,6 +145,19 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
                     setPage(1)
                   }
                 }}
+              />
+              <Button
+                icon={Funnel}
+                variant={filterCount ? "primary" : "secondary"}
+                aria-expanded={advanced}
+                onClick={() => expand(!advanced)}
+              >
+                筛选{filterCount > 0 && " (" + filterCount + ")"}
+              </Button>
+              <Checkbox
+                label="按批次"
+                checked={grouped}
+                onCheckedChange={(v) => { group(v); setPage(1) }}
               />
               <span className="inline-item muted">
                 <span className={"dot " + (live ? "success" : "")} />
@@ -150,37 +177,63 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
           )}
         </LayerCard.Secondary>
         <LayerCard.Primary className="flush">
-          <Alert text={error} />
+          {!more && advanced && (
+            <HistoryFilters
+              key={resetKey}
+              channels={filterChannels}
+              filters={filters}
+              apply={(values) => {
+                if (values.start && values.end && values.start > values.end)
+                  return warn("开始日期不能晚于结束日期")
+                warn("")
+                filter(values)
+                setPage(1)
+              }}
+              reset={() => {
+                filter(emptyFilters)
+                warn("")
+                setStatus("all")
+                setSearch("")
+                setTerm("")
+                setPage(1)
+                resetForm((n) => n + 1)
+              }}
+            />
+          )}
+          <Alert text={(advanced && filterError) || error} />
           {loading && !data ? (
             <RowLoading label="正在加载消息" />
           ) : data?.items.length ? (
             <Table className="messages" layout="fixed">
               <Table.Header>
                 <Table.Row>
-                  {["消息标题", "推送通道", "状态", "发送时间", ""].map((h) => (
+                  {["消息标题", grouped ? "投递目标" : "推送通道", "状态", "发送时间", ""].map((h) => (
                     <Table.Head key={h}>{h}</Table.Head>
                   ))}
                 </Table.Row>
               </Table.Header>
               <Table.Body>
                 {data.items.map((msg) => {
+                  const counts = data.batches?.[msg.uuid]
                   const title = msg.title || msg.content.split("\n")[0] || "无标题"
                   return (
-                    <Table.Row key={msg.id} onClick={() => inspect(msg)}>
+                    <Table.Row key={msg.id} onClick={() => counts ? openBatch(msg.uuid) : inspect(msg)}>
                       <Table.Cell>
                         <button
                           className="message-title truncate-text"
                           title={title}
-                          aria-label={"查看消息 " + title}
+                          aria-label={(counts ? "查看批次 " : "查看消息 ") + title}
                         >
                           {title}
                         </button>
                       </Table.Cell>
                       <Table.Cell>
-                        <ChannelName kind={msg.kind} name={msg.channel} />
+                        {counts ? (
+                          <span className="truncate-text">{counts.success} / {counts.total} 成功</span>
+                        ) : <ChannelName kind={msg.kind} name={msg.channel} />}
                       </Table.Cell>
                       <Table.Cell>
-                        <StatusBadge message={msg} />
+                        {counts ? <BatchState counts={counts} /> : <StatusBadge message={msg} />}
                       </Table.Cell>
                       <Table.Cell>{timestamp(msg.created_at)}</Table.Cell>
                       <Table.Cell>
@@ -195,13 +248,13 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
             !error && (
               <div className="empty">
                 <Tray size={28} />
-                {term || status !== "all" ? "没有匹配的消息" : "暂无消息，发送到本地收件箱即可试用。"}
+                {term || filterCount || status !== "all" ? "没有匹配的消息" : "暂无消息，发送到本地收件箱即可试用。"}
               </div>
             )
           )}
           {!more && data && (
             <div className="pagination">
-              <span>共 {data.total} 条</span>
+              <span>共 {data.total} {grouped ? "批" : "条"}</span>
               <Button
                 shape="square"
                 aria-label="上一页"
@@ -221,6 +274,17 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
           )}
         </LayerCard.Primary>
       </LayerCard>
+      {batch && (
+        <BatchDetails
+          key={batch}
+          uuid={batch}
+          revision={revision}
+          refresh={refresh}
+          close={() => openBatch("")}
+          open={openBatch}
+          inspect={(msg) => { openBatch(""); inspect(msg) }}
+        />
+      )}
       <Dialog.Root
         open={!!detail}
         onOpenChange={(v) => {
@@ -239,9 +303,32 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
                 </div>
                 <MessageBody message={detail} />
                 {detail.to && <p>接收人　{detail.to}</p>}
-                {detail.uuid && <CopyValue label="批次 UUID" value={detail.uuid} />}
-                {detail.retry_uuid && <CopyValue label="重试批次 UUID" value={detail.retry_uuid} />}
-                {detail.share_url && <CopyValue label="分享链接" value={detail.share_url} />}
+                <DeliveryInfo message={detail} />
+                {detail.uuid && (
+                  <>
+                    <CopyValue label="批次 UUID" value={detail.uuid} />
+                    <div className="inline-item wrap-items">
+                      <Button onClick={() => { inspect(undefined); openBatch(detail.uuid) }}>查看批次</Button>
+                      {detail.retry_of && (
+                        <Button variant="ghost" onClick={() => { inspect(undefined); openBatch(detail.retry_of!) }}>查看原批次</Button>
+                      )}
+                      {detail.retry_uuid && (
+                        <Button variant="ghost" onClick={() => { inspect(undefined); openBatch(detail.retry_uuid!) }}>查看重试批次</Button>
+                      )}
+                    </div>
+                  </>
+                )}
+                {shareHours !== null && (
+                  <Sharing
+                    key={detail.id}
+                    item={detail}
+                    defaultHours={shareHours}
+                    refresh={(updated) => {
+                      inspect((prev) => prev?.id === updated.id ? updated : prev)
+                      refresh()
+                    }}
+                  />
+                )}
                 <div>
                   <Button
                     icon={Trash}
@@ -256,7 +343,6 @@ export function Messages({ channels, revision, more, resend, live, refresh }: Pr
                     删除记录
                   </Button>
                 </div>
-                <Alert text={detail.error || ""} />
                 {!active && <p className="muted">原通道当前不可用。</p>}
                 {active && (uncertain || detail.retry_uuid) && (
                   <Checkbox

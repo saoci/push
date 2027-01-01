@@ -90,3 +90,71 @@ pub async fn events(
     );
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
+
+pub async fn batch(
+    State(app): State<Shared>,
+    Path(uuid): Path<String>,
+) -> Result<Json<crate::store::BatchStatus>> {
+    Ok(Json(app.db.status(auth::Scope::All, uuid).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retry {
+    ids: Vec<i64>,
+}
+
+pub async fn retry(
+    State(app): State<Shared>,
+    Path(uuid): Path<String>,
+    Json(selected): Json<Retry>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let guard = app.runtime.stop.subscribe();
+    if *guard.borrow() {
+        return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
+    }
+    let (child, count) = app
+        .db
+        .retry_selected(auth::Scope::All, uuid, Some(selected.ids))
+        .await?;
+    app.runtime.changed();
+    app.runtime.wake.notify_waiters();
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"uuid":child,"count":count})),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Share {
+    hours: u32,
+}
+
+pub async fn share(
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    Json(input): Json<Share>,
+) -> Result<Json<Message>> {
+    let message = app.db.share(id, Some(input.hours)).await?;
+    app.runtime.changed();
+    Ok(Json(message))
+}
+
+pub async fn revoke(State(app): State<Shared>, Path(id): Path<i64>) -> Result<StatusCode> {
+    app.db.share(id, None).await?;
+    app.runtime.changed();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct Interval {
+    from: i64,
+    until: i64,
+}
+pub async fn breakdown(
+    State(app): State<Shared>,
+    Query(range): Query<Interval>,
+) -> Result<Json<crate::store::Breakdown>> {
+    Ok(Json(app.db.breakdown(range.from, range.until).await?))
+}

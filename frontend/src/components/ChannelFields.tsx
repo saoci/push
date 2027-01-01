@@ -1,10 +1,12 @@
 import { useState } from "react"
+import { ArrowDown, ArrowUp, Plus, Trash } from "@phosphor-icons/react"
 import { Button, Input, Select, Textarea, Checkbox } from "@cloudflare/kumo"
 import { api, reason, type Channel, type Kind, type Member, type Config } from "../api"
 import { Alert, ChannelName } from "./Common"
+import { OutboundFields, outboundValues } from "./OutboundFields"
 
 const hints: Partial<Record<Kind, string>> = {
-  webhook: "接收 POST JSON 的 HTTP(S) 地址。默认仅允许公网。",
+  webhook: "接收 JSON 的 HTTP(S) 地址。默认用 POST，仅允许公网。",
   wecom: "企业微信群机器人的 Webhook 地址。",
   feishu: "飞书或 Lark 自定义机器人的 Webhook 地址。",
   dingtalk: "钉钉群机器人的 Webhook 地址。可选配加签密钥。",
@@ -46,48 +48,108 @@ export function GroupFields({
   onChange: (members: Member[]) => void
 }) {
   const options = channels.filter((c) => c.kind !== "group")
+  const [selected, select] = useState<string | null>(null)
+  const active = options.find((c) => String(c.id) === selected)
+  const acceptsRecipient = (ch: Channel) => !["inbox", "tencent_alarm", "bark"].includes(ch.kind)
+  const canAdd = (ch: Channel) => acceptsRecipient(ch) || !members.some((m) => m.id === ch.id)
+  const full = members.length >= 16
+  const duplicate = new Set(members.map((m) => m.id + ":" + m.to)).size < members.length
+
+  function move(index: number, step: number) {
+    const next = [...members]
+    const member = next.splice(index, 1)[0]
+    next.splice(index + step, 0, member)
+    onChange(next)
+  }
+
   return (
     <fieldset>
       <legend>群组成员 · 已选 {members.length} / 16</legend>
-      <div className="choices">
-        {options.map((ch) => (
-          <Checkbox
-            key={ch.id}
-            controlFirst
-            label={<ChannelName kind={ch.kind} name={ch.name + (!ch.enabled ? "（已停用）" : "")} />}
-            checked={members.some((m) => m.id === ch.id)}
-            onCheckedChange={(checked) =>
-              onChange(
-                checked ? [...members, { id: ch.id, to: "" }] : members.filter((m) => m.id !== ch.id),
-              )
-            }
+      <div className="fields">
+        <div className="copy-value">
+          <Select<string>
+            aria-label="选择成员通道"
+            placeholder="选择通道"
+            disabled={full}
+            value={active ? selected : null}
+            items={Object.fromEntries(options.map((ch) => [
+              String(ch.id),
+              {
+                label: <ChannelName kind={ch.kind} name={ch.name + (!ch.enabled ? "（已停用）" : "")} />,
+                disabled: !canAdd(ch),
+              },
+            ]))}
+            onValueChange={select}
           />
-        ))}
-      </div>
-      {members.length > 0 && (
-        <details className="extra">
-          <summary>成员顺序与默认接收人</summary>
-          <div className="fields">
-            {members.map((m, index) => {
-              const ch = options.find((c) => c.id === m.id)
-              if (!ch) return null
-              const canReceive = !["inbox", "tencent_alarm", "bark"].includes(ch.kind)
-              return (
+          <Button
+            type="button"
+            icon={Plus}
+            disabled={full || !active || !canAdd(active)}
+            onClick={() => {
+              if (!active || full || !canAdd(active)) return
+              onChange([...members, { id: active.id, to: "" }])
+              if (!acceptsRecipient(active)) select(null)
+            }}
+          >
+            添加成员
+          </Button>
+        </div>
+        <p className="muted">同一通道可添加多个不同接收人。按下方顺序用 | 指定群组接收人。</p>
+        {members.map((m, index) => {
+          const ch = options.find((c) => c.id === m.id)
+          const label = index + 1 + " · " + (ch?.name ?? "通道不可用") + (ch && !ch.enabled ? "（已停用）" : "")
+          return (
+            <div key={index}>
+              <div className="inline-item wrap-items between">
+                {ch ? <ChannelName kind={ch.kind} name={label} /> : label}
+                <div className="actions">
+                  <Button
+                    type="button"
+                    icon={ArrowUp}
+                    title="上移"
+                    aria-label={"上移 " + label}
+                    variant="ghost"
+                    shape="square"
+                    disabled={index === 0}
+                    onClick={() => move(index, -1)}
+                  />
+                  <Button
+                    type="button"
+                    icon={ArrowDown}
+                    title="下移"
+                    aria-label={"下移 " + label}
+                    variant="ghost"
+                    shape="square"
+                    disabled={index + 1 === members.length}
+                    onClick={() => move(index, 1)}
+                  />
+                  <Button
+                    type="button"
+                    icon={Trash}
+                    title="移除成员"
+                    aria-label={"移除 " + label}
+                    variant="ghost"
+                    shape="square"
+                    onClick={() => onChange(members.filter((_, i) => i !== index))}
+                  />
+                </div>
+              </div>
+              {ch && acceptsRecipient(ch) && (
                 <Input
-                  key={ch.id}
-                  label={index + 1 + " · " + ch.name}
-                  disabled={!canReceive}
+                  aria-label={label + " 接收人"}
                   value={m.to}
-                  placeholder={canReceive ? "留空使用通道默认值" : "无需接收人"}
+                  maxLength={1024}
+                  placeholder={ch.kind === "webhook" ? "出站模板需引用 $to" : "接收人，留空使用通道默认值"}
                   onChange={(e) =>
-                    onChange(members.map((v) => (v.id === m.id ? { ...m, to: e.target.value } : v)))
+                    onChange(members.map((v, i) => (i === index ? { ...m, to: e.target.value } : v)))
                   }
                 />
-              )
-            })}
-          </div>
-        </details>
-      )}
+              )}
+            </div>
+          )
+        })}
+        {duplicate && <Alert text="同一通道存在重复目标，请填写不同的接收人或移除多余成员。" />}
+      </div>
     </fieldset>
   )
 }
@@ -139,12 +201,13 @@ export function ChannelFields({ kind, editing }: Props) {
   const [tls, setTls] = useState(cfg?.tls || "tls")
   const [client, setClient] = useState(cfg?.client || "app")
   const [port, setPort] = useState(String(cfg?.port || 465))
+  const [check, setCheck] = useState(!!cfg?.receipt)
   const [removeSign, clearSign] = useState(false)
   const [removeSecret, clearSecret] = useState(false)
   const dest = recipient[kind]
   const keep = editing ? "留空保留原配置" : ""
   const field = (
-    key: Exclude<keyof Config, "template" | "port">,
+    key: "server" | "username" | "from" | "app_id" | "agent_id" | "template_id" | "region",
     label: string,
     placeholder = "",
     required = true,
@@ -280,6 +343,43 @@ export function ChannelFields({ kind, editing }: Props) {
           placeholder={'{"text":"$title · $content"}'}
         />
       )}
+      {kind === "webhook" && (
+        <>
+          <OutboundFields current={cfg?.http} />
+          <Checkbox
+            label="校验业务回执"
+            checked={check}
+            onCheckedChange={setCheck}
+          />
+          {check ? (
+            <>
+              <Input
+                name="receiptPath"
+                label="成功字段"
+                required
+                defaultValue={cfg?.receipt?.path ?? "success"}
+                description="支持点分路径和 JSON Pointer，如 data.code 或 /data/code。"
+              />
+              <Input
+                name="receiptValue"
+                label="成功值"
+                required
+                defaultValue={JSON.stringify(cfg?.receipt?.equals ?? true)}
+                description={'填写 JSON 值，例如 true、0 或 "ok"。字段缺失或类型变化会标为结果未知。'}
+              />
+              <Input
+                name="receiptError"
+                label="错误码或错误信息字段（选填）"
+                defaultValue={cfg?.receipt?.error_path}
+                placeholder="例如 error.code"
+                description="只记录数字错误码或脱敏提示，不保存完整回执。"
+              />
+            </>
+          ) : (
+            <p className="muted">默认收到 HTTP 2xx 即视为成功。对方通过 JSON 返回业务状态时请开启校验。</p>
+          )}
+        </>
+      )}
     </>
   )
 }
@@ -297,7 +397,23 @@ export function channelValues(form: HTMLFormElement, kind: Kind, members: Member
     if (!template || Array.isArray(template) || typeof template !== "object")
       throw new Error("请使用 JSON 对象作为请求体模板")
   }
+  let receipt: Config["receipt"] = null
+  if (data.has("receiptPath")) {
+    let equals: unknown
+    try {
+      equals = JSON.parse(read("receiptValue"))
+    } catch {
+      throw new Error('成功值需要合法的 JSON，例如 true、0 或 "ok"')
+    }
+    if (typeof equals !== "boolean" && typeof equals !== "string" && typeof equals !== "number")
+      throw new Error("成功值仅支持布尔值、数字和字符串")
+    if (typeof equals === "number" && (!Number.isFinite(equals) || (Number.isInteger(equals) && !Number.isSafeInteger(equals))))
+      throw new Error("成功值超过可精确表示的数字范围，请检查目标服务的回执格式")
+    receipt = { path: read("receiptPath"), equals, error_path: read("receiptError") }
+  }
   const config = {
+    http: kind === "webhook" ? outboundValues(data) : null,
+    receipt,
     server: read("server"),
     port: Number(read("port")),
     tls: read("tls"),

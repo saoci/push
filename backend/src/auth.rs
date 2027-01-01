@@ -205,14 +205,71 @@ pub enum Scope {
     All,
     Global(String),
     Channel(String),
+    Named(String),
     Fixed(i64),
+    Hook { hash: String, revision: i64 },
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum Action {
+    Send,
+    Status,
+    Retry,
+}
+
+pub struct Grant {
+    pub channel_id: Option<i64>,
+    pub can_status: bool,
+    pub private: bool,
 }
 
 impl Scope {
-    pub fn channel(&self, db: &tokio_rusqlite::rusqlite::Connection) -> Result<Option<i64>> {
-        use tokio_rusqlite::OptionalExtension;
+    pub fn issuer(&self) -> Option<&str> {
         match self {
+            Self::Named(hash) => Some(hash),
+            _ => None,
+        }
+    }
+
+    // Idempotency keys are scoped to a credential, never to a mutable route.
+    pub fn namespace(&self) -> String {
+        match self {
+            Self::All => "admin".into(),
+            Self::Fixed(id) => format!("test:{id}"),
+            Self::Global(hash) => format!("global:{hash}"),
+            Self::Channel(hash) => format!("channel:{hash}"),
+            Self::Named(hash) => format!("named:{hash}"),
+            Self::Hook { hash, .. } => format!("hook:{hash}"),
+        }
+    }
+
+    pub fn grant(
+        &self,
+        db: &tokio_rusqlite::rusqlite::Connection,
+        action: Action,
+        limits: &crate::runtime::Limiter<(String, bool)>,
+        rpm: u32,
+    ) -> Result<Grant> {
+        use tokio_rusqlite::OptionalExtension;
+        let mut can_status = true;
+        let legacy_status = action == Action::Status && self.issuer().is_none();
+        let mut quota = if legacy_status { 300 } else { rpm };
+        let channel_id = match self {
             Self::All => Ok(None),
+            Self::Named(hash) => {
+                let token = crate::store::tokens::active(db, hash)?;
+                let allowed = match action {
+                    Action::Send => token.can_send,
+                    Action::Status => token.can_status,
+                    Action::Retry => token.can_retry,
+                };
+                if !allowed {
+                    return Err(Error(StatusCode::FORBIDDEN, "令牌无此权限"));
+                }
+                can_status = token.can_status;
+                quota = token.rpm;
+                Ok(token.channel_id)
+            }
             Self::Global(hash) => db
                 .query_row("SELECT 1 FROM push_token WHERE hash=?", [hash], |_| {
                     Ok(None)
@@ -220,6 +277,14 @@ impl Scope {
                 .optional()?
                 .ok_or(DENIED),
             Self::Fixed(id) => Ok(Some(*id)),
+            Self::Hook { hash, revision } => db
+                .query_row(
+                    "SELECT channel_id FROM hooks WHERE key_hash=? AND enabled=1 AND revision=?",
+                    (hash, revision),
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or(Error(StatusCode::NOT_FOUND, "Webhook 不存在或已变更")),
             Self::Channel(hash) => db
                 .query_row(
                     "SELECT id FROM channels WHERE token_hash=? AND enabled=1",
@@ -229,7 +294,18 @@ impl Scope {
                 .optional()?
                 .map(Some)
                 .ok_or(DENIED),
+        }?;
+        if !matches!(self, Self::All | Self::Fixed(_)) {
+            limits.check((self.namespace(), legacy_status), quota)?;
         }
+        if let Self::Named(hash) = self {
+            db.execute("UPDATE named_tokens SET last_used_at=unixepoch() WHERE hash=? AND last_used_at IS NOT unixepoch()", [hash])?;
+        }
+        Ok(Grant {
+            channel_id,
+            can_status,
+            private: channel_id.is_some() && matches!(self, Self::Channel(_) | Self::Named(_)),
+        })
     }
 }
 
@@ -247,6 +323,8 @@ pub fn authorize(app: &App, key: &str) -> Result<Scope> {
     }
     if push_key(key) {
         Ok(Scope::Global(digest(key)))
+    } else if key.strip_prefix("key_").is_some_and(hex_key) {
+        Ok(Scope::Named(digest(key)))
     } else if hex_key(key) {
         Ok(Scope::Channel(digest(key)))
     } else {

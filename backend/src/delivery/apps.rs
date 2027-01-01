@@ -1,4 +1,4 @@
-use super::{Channel, Delivery, Message, REJECTED, bots, target, transport};
+use super::{Channel, Delivery, Message, REJECTED, bots, diagnostics, target, transport};
 use crate::{App, auth};
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -50,12 +50,15 @@ async fn authenticate(ch: &Channel) -> Delivery<(Instant, String)> {
             let req =
                 transport::post(url, &json!({"app_id":id,"app_secret":secret}), false).await?;
             (
-                transport::read(req, true).await?,
+                transport::read_for(req, true, &ch.kind).await?,
                 "tenant_access_token",
                 "expire",
             )
         }
     };
+    if diagnostics::code(&ch.kind, &data).is_some() {
+        return Err(diagnostics::rejection(&ch.kind, &data));
+    }
     let token = data[token_key]
         .as_str()
         .filter(|t| !t.is_empty())
@@ -69,7 +72,7 @@ async fn authenticate(ch: &Channel) -> Delivery<(Instant, String)> {
     Ok((Instant::now() + Duration::from_secs(ttl), token))
 }
 
-fn request(ch: &Channel, m: &Message, token: &str) -> Delivery<(Url, Value)> {
+pub(super) fn request(ch: &Channel, m: &Message, token: &str) -> Delivery<(Url, Value)> {
     let to = target(ch, m);
     let description = if m.description.is_empty() {
         &m.content
@@ -141,7 +144,7 @@ pub async fn send(app: &App, ch: &Channel, m: &Message) -> Delivery<()> {
         if lark {
             req = req.bearer_auth(&token)
         }
-        let result = transport::read(req, true).await?;
+        let result = transport::read_for(req, true, &ch.kind).await?;
         let code = result[if lark { "code" } else { "errcode" }]
             .as_i64()
             .ok_or_else(super::Failure::unconfirmed)?;
@@ -169,7 +172,7 @@ pub async fn send(app: &App, ch: &Channel, m: &Message) -> Delivery<()> {
             }
             continue;
         }
-        return Err(REJECTED.into());
+        return Err(diagnostics::rejection(&ch.kind, &result));
     }
     Err(REJECTED.into())
 }

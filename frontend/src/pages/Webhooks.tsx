@@ -10,17 +10,18 @@ import {
   Textarea,
 } from "@cloudflare/kumo"
 import { ArrowsClockwise, PencilSimple, Plus, Trash, WebhooksLogo } from "@phosphor-icons/react"
-import { api, useRemote, reason, type Channel, type Hook, type Content } from "../api"
+import { api, needsInbox, useRemote, reason, type Channel, type Hook, type Content } from "../api"
 import { Alert, ChannelName } from "../components/Common"
 import { MessageBody } from "../components/MessageBody"
 import { PanelLoading } from "../components/Loading"
 import { OneTimeKey } from "../components/Secrets"
+import { hookPresets, sampleFor, type HookPreset } from "./hookPresets"
 
 const pretty = (data: unknown) => JSON.stringify(data, null, 2)
-type Props = { channels: Channel[]; revision: number; refresh: () => void }
+type Props = { channels: Channel[]; persist: boolean; revision: number; refresh: () => void }
 type Operation = { hook: Hook; kind: "delete" | "rotate" }
 
-export default function Webhooks({ channels, revision, refresh }: Props) {
+export default function Webhooks({ channels, persist, revision, refresh }: Props) {
   const { data, error, loading } = useRemote<Hook[]>("webhooks", revision)
   const [current, edit] = useState<Hook>()
   const [open, display] = useState(false)
@@ -32,19 +33,45 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
   const [channel, select] = useState("")
   const [key, reveal] = useState("")
   const [version, reset] = useState(0)
+  const [title, setTitle] = useState("")
+  const [preset, choose] = useState<HookPreset>()
+  const [replacement, propose] = useState<HookPreset>()
+  const [modified, markModified] = useState(false)
 
   const [preview, showPreview] = useState<Content>()
   const [testing, setTesting] = useState(false)
   const edits = useRef(0)
 
-  function start(hook?: Hook) {
+  function invalidate() {
+    edits.current++
     showPreview(undefined)
-    select(String(hook?.channel_id ?? channels.find((c) => c.is_default)?.id ?? ""))
+    setError("")
+  }
+  function suggested(label: string) {
+    let title = label
+    let suffix = 2
+    while (data?.some((entry) => entry.name === title)) title = label + " " + suffix++
+    return title
+  }
+  function start(hook?: Hook) {
+    invalidate()
+    select(String(hook?.channel_id ?? "default"))
+    setTitle(hook?.name ?? suggested(hookPresets[0].label))
+    choose(hook ? undefined : hookPresets[0])
+    propose(undefined)
+    markModified(!!hook)
     enable(hook?.enabled ?? true)
     edit(hook)
     reset((v) => v + 1)
-    setError("")
     display(true)
+  }
+  function apply(next: HookPreset) {
+    if (!current && (!title || (preset && title === suggested(preset.label)))) setTitle(suggested(next.label))
+    choose(next)
+    markModified(false)
+    propose(undefined)
+    reset((v) => v + 1)
+    invalidate()
   }
   async function run(task: () => Promise<void>) {
     if (busy) return
@@ -76,12 +103,20 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
     const payload = {
       name: value("name"),
       enabled,
-      channel_id: Number(channel),
+      channel_id: channel === "default" ? null : Number(channel),
       fields: parse("fields"),
       template: parse("template"),
     }
-    if (Object.values(payload.fields).some((s) => typeof s !== "string"))
-      throw new Error("提取路径必须为字符串")
+    for (const field of Object.values(payload.fields)) {
+      if (typeof field === "string") continue
+      if (!field || typeof field !== "object" || Array.isArray(field) ||
+          !("path" in field) || typeof field.path !== "string" ||
+          Object.entries(field).some(([key, v]) =>
+            key === "optional" || key === "literal" ? typeof v !== "boolean" :
+            !["default", "path", "join"].includes(key) || typeof v !== "string"
+          ))
+        throw new Error("提取规则应为路径字符串或包含 path 的对象，可选 optional、literal、default 和 join")
+    }
     return payload
   }
   async function test(form: HTMLFormElement) {
@@ -105,7 +140,7 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
     }
   }
   function save(form: HTMLFormElement) {
-    if (testing) return
+    if (testing || replacement) return
     void run(async () => {
       const payload = values(form)
       if (current) await api("webhooks/" + current.id, "PUT", payload)
@@ -120,7 +155,17 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
       else reveal((await api<{ key: string }>(path + "/rotate", "POST")).key)
     })
   }
-  const name = (id: number) => channels.find((c) => c.id === id)?.name ?? ""
+  function issue(c: Channel) {
+    if (!c.enabled) return "已停用"
+    if (c.members.some((m) => !channels.find((v) => v.id === m.id)?.enabled)) return "成员已停用"
+    if (!persist && needsInbox(c, channels)) return "需开启记录"
+    return ""
+  }
+  const defaultChannel = channels.find((c) => c.is_default)
+  const name = (id: number | null) =>
+    id === null
+      ? "跟随默认通道（" + (defaultChannel?.name ?? "未设置") + "）"
+      : channels.find((c) => c.id === id)?.name ?? "通道不可用"
   const items =
     data?.filter((h) =>
       (h.name + " " + name(h.channel_id)).toLowerCase().includes(search.trim().toLowerCase()),
@@ -167,6 +212,7 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
                     </Badge>
                   </div>
                   <p className="muted">POST JSON → {name(h.channel_id)}</p>
+                  {h.enabled && h.unavailable_reason && <Alert text={h.unavailable_reason} />}
                 </div>
               </div>
               <div className="actions">
@@ -195,7 +241,7 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
         </LayerCard.Primary>
       </LayerCard>
       <p className="muted">
-        每个接口绑定一个目标，地址中的密钥只显示一次。需要向外发送自定义 JSON 时，请在「推送通道」中添加
+        接口可跟随默认通道或固定到指定通道或群组。密钥只显示一次。需要向外发送自定义 JSON 时，请在「推送通道」中添加
         Webhook。
       </p>
       <Dialog.Root open={open} onOpenChange={display} dismissDisabled={busy || testing}>
@@ -205,10 +251,9 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
             <form
               key={version}
               id="hook"
-              onInput={() => {
-                edits.current++
-                showPreview(undefined)
-                setError("")
+              onInput={(event) => {
+                if (event.target instanceof HTMLTextAreaElement) markModified(true)
+                invalidate()
               }}
               className="fields"
               onSubmit={(e) => {
@@ -216,22 +261,55 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
                 save(e.currentTarget)
               }}
             >
+              <Select<string>
+                label="事件预设"
+                disabled={busy || testing}
+                value={modified ? "custom" : preset?.label ?? "custom"}
+                items={{
+                  custom: { label: "自定义规则", disabled: true },
+                  ...Object.fromEntries(hookPresets.map((item) => [item.label, item.label])),
+                }}
+                onValueChange={(value) => {
+                  const item = hookPresets.find((p) => p.label === value)
+                  if (!item) return
+                  if (modified) propose(item)
+                  else apply(item)
+                }}
+              />
+              {replacement && (
+                <div className="inline-item wrap-items" role="alert">
+                  <span>套用「{replacement.label}」将替换字段提取、消息模板和示例事件。</span>
+                  <Button type="button" onClick={() => apply(replacement)}>套用预设</Button>
+                  <Button type="button" variant="ghost" onClick={() => propose(undefined)}>保留原内容</Button>
+                </div>
+              )}
               <Input
                 name="name"
                 label="接口名称"
                 placeholder="例如，版本发布"
                 required
                 maxLength={48}
-                defaultValue={current?.name}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
               />
               <Select<string>
                 label="目标通道"
                 value={channel}
-                items={channels.map((c) => ({
-                  value: String(c.id),
-                  label: <ChannelName kind={c.kind} name={c.name + (c.enabled ? "" : "（已停用）")} />,
-                }))}
-                onValueChange={(v) => v && select(v)}
+                items={{
+                  default: { label: name(null), disabled: !defaultChannel || !!issue(defaultChannel) },
+                  ...Object.fromEntries(channels.map((c) => [
+                    String(c.id),
+                    {
+                      label: <ChannelName kind={c.kind} name={c.name + (issue(c) ? "（" + issue(c) + "）" : "")} />,
+                      disabled: !!issue(c),
+                    },
+                  ])),
+                }}
+                onValueChange={(v) => {
+                  if (!v) return
+                  select(v)
+                  invalidate()
+                }}
               />
               <Textarea
                 label="字段提取"
@@ -239,20 +317,26 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
                 name="fields"
                 rows={4}
                 description="支持点分路径、数组下标和 JSON Pointer。alerts.# 取长度，alerts.#.status 提取各项状态。"
-                defaultValue={pretty(
-                  current?.fields ?? { name: "repository.name", version: "release.tag_name" },
-                )}
+                defaultValue={pretty(preset?.fields ?? current?.fields)}
               />
+              <details className="extra">
+                <summary>条件筛选和可选字段示例</summary>
+                <div className="fields">
+                  <p><code>alerts.#(status=="firing").name</code> 取首个匹配名称。条件后再加一个 # 则取所有匹配项。</p>
+                  <p><code>alerts.#(name%"api-*")#.name</code> 用 * 匹配任意长度，? 匹配单个字符。</p>
+                  <p><code>{JSON.stringify({ path: "alerts.#.name", join: "、" })}</code> 可把数组合并为一行。</p>
+                  <p><code>{JSON.stringify({ path: "owner", default: "未分配" })}</code> 为缺失字段设置默认值，使用 <code>optional</code> 并设为 true 则留空。</p>
+                </div>
+              </details>
               <Textarea
                 label="消息模板"
                 required
                 name="template"
                 rows={5}
                 description="使用 $变量名 引用提取值，支持 title、description、content、url、render_mode、async。"
-                defaultValue={pretty(
-                  current?.template ?? { title: "$name 发布新版本", content: "版本号 $version" },
-                )}
+                defaultValue={pretty(preset?.template ?? current?.template)}
               />
+              {!persist && <p className="muted">未开启消息记录。请选择外部通道，模板中不要启用异步发送。</p>}
               <details className="extra">
                 <summary>用示例 JSON 预览消息</summary>
                 <div className="fields">
@@ -260,7 +344,7 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
                     label="示例事件"
                     name="sample"
                     rows={5}
-                    defaultValue={pretty({ repository: { name: "Push" }, release: { tag_name: "v1.2.0" } })}
+                    defaultValue={pretty(preset?.sample ?? sampleFor(current))}
                     description="仅预览转换结果，不会保存事件或发送消息。"
                   />
                   <div>
@@ -281,7 +365,7 @@ export default function Webhooks({ channels, revision, refresh }: Props) {
             </form>
           </Dialog.Body>
           <Dialog.Actions dismissLabel="取消">
-            <Dialog.Action type="submit" form="hook" disabled={testing} loading={busy}>
+            <Dialog.Action type="submit" form="hook" disabled={testing || !!replacement} loading={busy}>
               {current ? "保存" : "创建接口"}
             </Dialog.Action>
           </Dialog.Actions>

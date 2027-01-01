@@ -1,19 +1,23 @@
 import { useState } from "react"
 import { Button, Checkbox, Input, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
-import { api, reason, useRemote, type Settings as Preferences } from "../api"
+import { api, reason, useRemote, type Channel, type Settings as Preferences } from "../api"
 import { Alert } from "../components/Common"
 import { GithubSettings } from "../components/GithubSettings"
 import { PanelLoading } from "../components/Loading"
 import { OneTimeKey } from "../components/Secrets"
+import { ShareLifetime } from "../components/Sharing"
+import { TokenManager } from "../components/TokenManager"
+import { Backup } from "../components/Backup"
 
 interface Props {
+  channels: Channel[]
   revision: number
   refresh: () => void
   preferences: ReturnType<typeof useRemote<Preferences>>
   needsHistory: boolean
 }
 
-export default function Settings({ revision, refresh, preferences, needsHistory }: Props) {
+export default function Settings({ channels, revision, refresh, preferences, needsHistory }: Props) {
   const { data, error, loading } = preferences
   const [changes, change] = useState<Partial<Preferences>>({})
   const [problem, setError] = useState("")
@@ -21,6 +25,7 @@ export default function Settings({ revision, refresh, preferences, needsHistory 
   const [busy, working] = useState(false)
   const [confirm, ask] = useState(false)
   const [pending, prepare] = useState<Preferences>()
+  const [hours, setHours] = useState<string>()
   if (!data) return loading ? <PanelLoading label="正在加载设置" /> : <Alert text={error} />
   const cfg = { ...data, ...changes }
   function update(v: Partial<Preferences>) {
@@ -35,6 +40,7 @@ export default function Settings({ revision, refresh, preferences, needsHistory 
     try {
       const value = await api<Preferences>("settings", "PUT", next)
       change(value)
+      setHours(undefined)
       done(true)
       refresh()
       ask(false)
@@ -46,7 +52,15 @@ export default function Settings({ revision, refresh, preferences, needsHistory 
   }
   function check(form: HTMLFormElement) {
     const fields = new FormData(form)
-    const next = { ...cfg, retention_days: Number(fields.get("days")), rpm: Number(fields.get("rpm")) }
+    const lifetime = String(fields.get("share_hours") ?? "").trim()
+    if (cfg.share && !lifetime) return setError("请填写分享有效期，长期有效请填 0")
+    const next = {
+      ...cfg,
+      share_hours: cfg.share ? Number(lifetime) : cfg.share_hours,
+      retention_days: Number(fields.get("days")),
+      rpm: Number(fields.get("rpm")),
+      idempotency_hours: Number(fields.get("idempotency_hours")),
+    }
     if (
       next.retention_days > 0 &&
       (!data?.retention_days || next.retention_days < data.retention_days)
@@ -60,6 +74,7 @@ export default function Settings({ revision, refresh, preferences, needsHistory 
       <LayerCard className="guide-panel">
         <PushToken revision={revision} refresh={refresh} />
       </LayerCard>
+      <TokenManager channels={channels} />
       <GithubSettings revision={revision} refresh={refresh} />
       <LayerCard className="guide-panel">
         <h2>消息与存储</h2>
@@ -80,7 +95,7 @@ export default function Settings({ revision, refresh, preferences, needsHistory 
           <p className="muted">
             {needsHistory && cfg.persist
               ? "默认通道使用本地收件箱。要关闭记录保存，请先在「推送通道」设置不含收件箱的默认通道。"
-              : "关闭后保留已有记录，新消息只能同步外发，无法使用本地收件箱、队列和状态查询。"}
+              : "关闭后保留已有记录，新消息只能同步外发，无法使用本地收件箱、队列、幂等键和状态查询。"}
           </p>
           <Checkbox
             label="允许通过分享链接查看消息"
@@ -102,6 +117,16 @@ export default function Settings({ revision, refresh, preferences, needsHistory 
               onChange={(e) => update({ base_url: e.target.value })}
             />
           )}
+          {cfg.share && (
+            <ShareLifetime
+              value={hours ?? String(cfg.share_hours)}
+              change={(value) => {
+                setHours(value)
+                setError("")
+              }}
+              description="0 表示长期有效。已有链接可在消息详情中单独撤销或重新生成。"
+            />
+          )}
           <div className="form-pair">
             <Input
               type="number"
@@ -121,9 +146,19 @@ export default function Settings({ revision, refresh, preferences, needsHistory 
               min={1}
               max={60000}
               defaultValue={data.rpm}
-              description="直接来源 IP 的请求上限，反向代理后的请求共享代理地址的配额。"
+              description="按来源 IP 和凭证分别限流。使用反向代理时请配置 TRUSTED_PROXIES。"
             />
           </div>
+          <Input
+            type="number"
+            required
+            name="idempotency_hours"
+            label="幂等键有效期（小时）"
+            min={1}
+            max={168}
+            defaultValue={data.idempotency_hours}
+            description="可设 1 至 168 小时。开启记录后，同一凭证可使用 Idempotency-Key 防止重复投递。修改仅影响新键。"
+          />
           <Alert text={error || (!confirm ? problem : "")} />
           <div className="inline-item">
             <Button variant="primary" type="submit" loading={busy}>
@@ -137,6 +172,7 @@ export default function Settings({ revision, refresh, preferences, needsHistory 
           </div>
         </form>
       </LayerCard>
+      <Backup refresh={refresh} />
       <Dialog.Alert open={confirm} onOpenChange={ask} dismissDisabled={busy}>
         <Dialog.Content size="sm" closeLabel="关闭">
           <Dialog.Title>缩短记录保留时间</Dialog.Title>

@@ -4,6 +4,7 @@ import { LayerCard, Select, SkeletonLine } from "@cloudflare/kumo"
 import { CalendarBlank } from "@phosphor-icons/react"
 import { useRemote, type Counts } from "../api"
 import { Alert } from "./Common"
+import { ChannelStats } from "./ChannelStats"
 
 function days(count: number) {
   const today = new Date()
@@ -95,6 +96,7 @@ function Graph({ data, dates }: { data: Counts[]; dates: Date[] }) {
 }
 
 export function Trend({ revision }: { revision: number }) {
+  const [expanded, expand] = useState(false)
   const [range, setRange] = useState(7)
   const dates = days(range)
   const { data, error } = useRemote<Counts[]>(
@@ -145,6 +147,10 @@ export function Trend({ revision }: { revision: number }) {
         </div>
       </div>
       {error ? <Alert text={error} /> : stats ? <Graph data={stats} dates={dates} /> : <ChartLoading />}
+      <details className="extra stats-more" onToggle={(e) => expand(e.currentTarget.open)}>
+        <summary>通道统计与失败原因</summary>
+        {expanded && <ChannelStats dates={dates} revision={revision} />}
+      </details>
     </LayerCard>
   )
 }

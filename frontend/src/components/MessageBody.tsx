@@ -9,12 +9,12 @@ export function MessageBody({ message }: { message: Content }) {
   const { title, render_mode, url } = message
   const content = message.content.trim() ? message.content : message.description
   const description = message.description === content ? "" : message.description
-  const [html, setHtml] = useState("")
+  const [html, setHtml] = useState<string | null>(null)
   const [error, setError] = useState("")
   useEffect(() => {
     let active = true
     setError("")
-    setHtml("")
+    setHtml(null)
     if (render_mode === "markdown") {
       void api<{ html: string }>("preview", "POST", { title, description, content, render_mode, url })
         .then((v) => {
@@ -34,10 +34,12 @@ export function MessageBody({ message }: { message: Content }) {
       {render_mode === "markdown" ? (
         error ? (
           <Alert text={error} />
-        ) : html ? (
+        ) : html === null ? (
+          <Loader size="sm" aria-label="正在渲染消息" />
+        ) : html.trim() ? (
           <div dangerouslySetInnerHTML={{ __html: html }} />
         ) : (
-          <Loader size="sm" aria-label="正在渲染消息" />
+          <p className="muted">没有可显示的内容</p>
         )
       ) : (
         <>

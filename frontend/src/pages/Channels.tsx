@@ -19,13 +19,33 @@ import {
   Star,
   Prohibit,
   Power,
+  CopySimple,
+  ListChecks,
 } from "@phosphor-icons/react"
-import { api, needsInbox, reason, type Channel, type Kind, type Member, type Report } from "../api"
+import { api, needsInbox, reason, useRemote, type Channel, type Kind, type Member, type Report } from "../api"
 import { Alert, ChannelLogo, ChannelName, types, timestamp } from "../components/Common"
 import { ChannelFields, GroupFields, channelValues } from "../components/ChannelFields"
+import { ChannelOperations } from "../components/ChannelOperations"
 import { OneTimeKey } from "../components/Secrets"
 
+type Connection = {
+  channel_id: number
+  online: boolean
+  connected_at: number | null
+  disconnected_at: number | null
+  disconnect_code: number | null
+  disconnect_reason: string | null
+}
+
+function connectionInfo(info?: Connection) {
+  if (!info) return ""
+  if (info.online && info.connected_at)
+    return "连接于 " + timestamp(info.connected_at) + (info.disconnect_code === 4001 ? " · 已替换旧连接" : "")
+  return info.disconnected_at ? info.disconnect_reason + " · " + timestamp(info.disconnected_at) : ""
+}
+
 type Props = {
+  revision: number
   channels: Channel[]
   persist: boolean
   onChange: () => void
@@ -42,7 +62,7 @@ const prompts = {
   revoke: ["撤销通道令牌", "使用该令牌的脚本将无法再推送消息。", "撤销"],
 }
 type Action = { kind: keyof typeof prompts; ch: Channel }
-export default function Channels({ channels, persist, onChange, send, onReport }: Props) {
+export default function Channels({ channels, persist, onChange, send, onReport, revision }: Props) {
   const [open, setOpen] = useState(false)
   const [editing, edit] = useState<Channel>()
   const [kind, setKind] = useState<Kind>("webhook")
@@ -55,6 +75,11 @@ export default function Channels({ channels, persist, onChange, send, onReport }
   const [error, setError] = useState("")
   const [busy, working] = useState("")
   const [instance, reset] = useState(0)
+  const [operation, operate] = useState<Channel | "bulk">()
+  const [connectionKey, reveal] = useState("")
+  const hasSockets = channels.some((ch) => ch.kind === "websocket")
+  const connections = useRemote<Connection[]>("channels/connections", hasSockets ? revision : 0)
+  const clients = new Map(connections.error ? [] : connections.data?.map((c) => [c.channel_id, c] as const))
   const visible = channels.filter(
     (c) =>
       (filter === "all" || filter === c.kind) &&
@@ -113,7 +138,7 @@ export default function Channels({ channels, persist, onChange, send, onReport }
   }
   return (
     <>
-      <Alert text={!open && !action ? error : ""} />
+      <Alert text={!open && !action && !operation ? error || (hasSockets ? connections.error : "") : ""} />
       <LayerCard>
         <LayerCard.Secondary className="panel-head channel-toolbar">
           <Input
@@ -129,19 +154,40 @@ export default function Channels({ channels, persist, onChange, send, onReport }
             value={filter}
             onValueChange={(v) => v && select(v)}
           />
-          <Button icon={Plus} onClick={() => start()}>
-            添加通道
-          </Button>
+          <div className="actions">
+            <Button
+              variant="ghost"
+              title="批量启停"
+              aria-label="批量启停"
+              disabled={!!busy || !visible.some((ch) => ch.kind !== "inbox")}
+              onClick={() => {
+                setError("")
+                operate("bulk")
+              }}
+            >
+              <ListChecks size={18} />
+              <span className="bulk-label">批量启停</span>
+            </Button>
+            <Button icon={Plus} onClick={() => start()}>
+              添加通道
+            </Button>
+          </div>
         </LayerCard.Secondary>
         <LayerCard.Primary className="flush">
           {visible.length === 0 && <div className="empty">没有匹配的通道</div>}
           {visible.map((ch) => {
             const url = "channels/" + ch.id
             const unavailable = !persist && needsInbox(ch, channels)
+            const client = ch.kind === "websocket" ? clients.get(ch.id) : undefined
             const info =
               ch.kind === "inbox"
                 ? "仅在消息记录中保存"
-                : [types[ch.kind], ch.kind === "group" ? ch.members.length + " 个成员" : "", ch.note]
+                : [
+                    types[ch.kind],
+                    ch.kind === "group" ? ch.members.length + " 个成员" : "",
+                    connectionInfo(client),
+                    ch.note,
+                  ]
                     .filter(Boolean)
                     .join(" · ")
             return (
@@ -153,6 +199,11 @@ export default function Channels({ channels, persist, onChange, send, onReport }
                       <strong>{ch.name}</strong>
                       {ch.is_default && <Badge variant="info">默认</Badge>}
                       {!ch.enabled && <Badge variant="secondary">已停用</Badge>}
+                      {client && ch.enabled && (
+                        <Badge variant={client.online ? "success" : "secondary"}>
+                          {client.online ? "在线" : "离线"}
+                        </Badge>
+                      )}
                       {unavailable && <Badge variant="secondary">需开启记录</Badge>}
                       {ch.has_token && (
                         <span title="已启用独立令牌">
@@ -221,6 +272,17 @@ export default function Channels({ channels, persist, onChange, send, onReport }
                         >
                           设为默认
                         </Menu.Item>
+                        {ch.kind !== "inbox" && (
+                          <Menu.Item
+                            icon={CopySimple}
+                            onClick={() => {
+                              setError("")
+                              operate(ch)
+                            }}
+                          >
+                            复制通道
+                          </Menu.Item>
+                        )}
                         <Menu.Item
                           icon={Key}
                           onClick={() =>
@@ -356,6 +418,21 @@ export default function Channels({ channels, persist, onChange, send, onReport }
           </Dialog.Actions>
         </Dialog.Content>
       </Dialog.Alert>
+      {operation && (
+        <ChannelOperations
+          operation={operation}
+          channels={channels}
+          visible={visible}
+          close={() => operate(undefined)}
+          complete={(newKey) => {
+            operate(undefined)
+            reveal(newKey)
+            onReport(null)
+            onChange()
+          }}
+        />
+      )}
+      <OneTimeKey label="WebSocket 连接密钥" value={connectionKey} close={() => reveal("")} />
       <OneTimeKey label="通道令牌" value={key} close={() => setKey("")} />
     </>
   )

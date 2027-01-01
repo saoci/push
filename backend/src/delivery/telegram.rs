@@ -127,25 +127,17 @@ pub(super) fn payloads(ch: &Channel, m: &Message) -> Vec<Value> {
     result
 }
 
-pub async fn send(ch: &Channel, m: &Message) -> Delivery<()> {
+pub async fn send(ch: &Channel, m: &Message, confirmed: &mut usize) -> Delivery<()> {
     let url = transport::url(&format!(
         "https://api.telegram.org/bot{}/sendMessage",
         ch.secret
     ))?;
     let client = transport::client(&url, false).await?;
-    for (i, part) in payloads(ch, m).into_iter().enumerate() {
-        let response = transport::read(client.post(url.clone()).json(&part), true)
-            .await
-            .and_then(|reply| accepted("telegram", &reply));
-        match response {
-            Ok(()) => (),
-            Err(_) if i > 0 => {
-                return Err(super::Failure::Partial(format!(
-                    "前 {i} 段已发送，后续分段未确认，请勿整条重发"
-                )));
-            }
-            Err(e) => return Err(e),
-        }
+    for part in payloads(ch, m) {
+        let reply =
+            transport::read_for(client.post(url.clone()).json(&part), true, "telegram").await?;
+        accepted("telegram", &reply)?;
+        *confirmed += 1;
     }
     Ok(())
 }

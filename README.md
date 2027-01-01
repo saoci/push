@@ -17,7 +17,7 @@
   <a href="#启动">快速启动</a> · <a href="#推送">发送消息</a> · <a href="docs/api.md">接入指南</a> · <a href="https://github.com/saoci/push/pkgs/container/push">容器镜像</a> · <a href="https://github.com/saoci/push/releases/latest">离线下载</a>
 </p>
 
-**约 2 MB 的 Docker 镜像**，内含 Rust 服务、SQLite 和 React + [Kumo](https://github.com/cloudflare/kumo) 控制台。采用单管理员模式，可为脚本分配独立的通道令牌。群发后实时查看每个目标的投递结果，失败项可单独重发。
+**轻量 Docker 镜像**，内含 Rust 服务、SQLite 和 React + [Kumo](https://github.com/cloudflare/kumo) 控制台。采用单管理员模式，可以为每个脚本单独分配通道、权限和额度。群发后实时查看每个接收人的投递结果，按需重试明确失败项。
 
 | 场景 | 通道 |
 | :--- | :--- |
@@ -55,12 +55,18 @@ docker logs push
 
 ### 数据与登录
 
-**从旧版升级时**，请先停服并备份完整的 `data/` 目录。启动时会自动将 SQLite 结构升级到版本 2。需要回退时，请同时恢复旧镜像和升级前的备份。
+**从旧版升级时**，请先停服并备份完整的 `data/` 目录。启动时会自动将 SQLite 结构升级到版本 5，保留旧群组顺序、Webhook 密钥和原有固定目标。需要回退时，请同时恢复旧镜像和升级前的完整备份。
+
+「设置 → 配置备份与恢复」可用口令[加密迁移通道、群组、Webhook 与消息模板](docs/backup.md)。导入前可预览名称、冲突及目标不可用的规则。此类规则以停用状态恢复，请核对后手动启用。导入会签发新的 Webhook 地址，保留本机默认通道。配置备份不包含登录凭证、推送令牌或历史消息，无法用于整库回滚。
 
 容器启动时以 root 初始化 `/data` 及已有令牌和 SQLite 文件的权限，再以 `65532:65532` 运行服务。请使用专用目录，确保文件系统允许修改属主和权限。
 
 1. 从首次启动日志复制 `ADMIN_TOKEN`，登录管理控制台（[本机访问](http://127.0.0.1:8976)）。令牌保存在宿主机 `./data/admin.token`，重启或重建容器时复用，不再打印。请限制日志和数据目录的访问。
-2. 在「设置 → 全局推送令牌」点击「生成推送令牌」，保存只显示一次的 `PUSH_TOKEN`。可随时重新生成或撤销。单通道脚本建议使用独立通道令牌。
+2. 在「设置 → 全局推送令牌」点击「生成推送令牌」，保存只显示一次的 `PUSH_TOKEN`。可随时重新生成或撤销。为不同脚本接入时，建议使用「应用令牌」独立设置权限、限额和有效期。原有通道令牌继续有效。
+
+迁移旧脚本时，可设置环境变量 `PUSH_ALIASES=ci,root` 额外启用 `/push/ci` 和 `/push/root`。默认兼容路径只有 `/push/admin`，别名不创建用户，也不会绕过推送令牌校验。
+
+反向代理部署时，服务默认忽略转发头。仅当代理确实受信且会清理或追加客户端来源时，才设置 `TRUSTED_PROXIES`。例如专用本机代理可设置 `TRUSTED_PROXIES=127.0.0.1`。Docker 桥接网络中应按服务实际看到的代理 IP 配置。详见[应用令牌、代理与限流](docs/access.md)。环境变量需传给运行服务的进程或容器。
 
 ### GitHub 登录（可选）
 
@@ -88,11 +94,14 @@ curl --fail-with-body http://127.0.0.1:8976/push \
   -d 'title=备份完成&content=数据库备份已通过校验'
 ```
 
-- **群发**　配置通道后追加 `-d 'channel=运维群,我的手机'`。常用组合可存为群组，展开后最多 16 个通道。
+- **群发**　配置通道后追加 `-d 'channel=运维群,我的手机'`。常用组合可存为群组，同一通道能配置不同接收人，去重后最多 16 个目标。
+- **防重复**　打开记录保存，为每次事件增加 `-H "Idempotency-Key: $EVENT_ID"`。网络重试时复用同一凭证、事件 ID 和请求内容，默认 24 小时内返回原批次。
 - **异步**　追加 `-d 'async=true'`，用返回的 `uuid` 查询进度。本地收件箱和异步投递都需要保存消息记录。
 - **失败处理**　同步群发返回 HTTP 502 时，先检查 `results[].failure_kind`。可用原令牌[重试明确失败项](docs/api.md#重试明确失败项)。结果未知或部分送达时，请先核对接收情况，避免重复推送。
 
-[接入指南](docs/api.md) · [Webhook 模板](docs/api.md#webhook) · [通道与接收人](docs/api.md#通道与接收人)
+控制台的「消息记录」支持按批次、通道、接收人、日期和失败原因筛选。可以对单条消息撤销分享或重建有期限的链接。在「概览」展开通道统计，查看成功率、失败率、平均耗时和常见失败原因。
+
+[接入指南](docs/api.md) · [Webhook 预设](docs/api.md#webhook) · [消息模板](docs/templates.md) · [通道管理](docs/channels.md) · [长消息与诊断](docs/providers.md)
 
 <details>
 <summary><strong>构建与镜像体积</strong></summary>
@@ -111,7 +120,7 @@ curl --fail-with-body http://127.0.0.1:8976/push \
 直接运行源码时默认监听 `127.0.0.1:3000`，首次启动的管理令牌会输出到终端。
 
 ```sh
-(cd frontend && npm ci && npm run build)
+(cd frontend && npm ci && npm test && npm run build)
 (cd backend && cargo run --locked)
 ```
 

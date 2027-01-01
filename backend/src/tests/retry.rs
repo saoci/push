@@ -329,3 +329,143 @@ async fn explicit_rejection_can_recover_but_server_errors_do_not_replay() {
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     task.abort();
 }
+
+#[tokio::test]
+async fn administrator_retries_selected_recipients_without_replaying_successful_items() {
+    let (site, key) = team().await;
+    let group = json!({"kind":"group","name":"team","enabled":true,
+        "members":[{"id":1},{"id":2,"to":"desk-a"},{"id":2,"to":"desk-b"}]});
+    site.call("PUT", "/api/channels/3", group.clone(), 200)
+        .await;
+    let original = site
+        .call(
+            "POST",
+            "/api/send",
+            json!({"channel":"team","content":"private"}),
+            502,
+        )
+        .await;
+    let uuid = original["uuid"].as_str().unwrap();
+    let path = format!("/api/batches/{uuid}");
+    let retry = format!("{path}/retry");
+    assert_eq!(site.request("GET", &path, &key, "", "").await.status(), 401);
+    assert_eq!(
+        site.request("POST", &retry, &key, "application/json", r#"{"ids":[2]}"#)
+            .await
+            .status(),
+        401
+    );
+    let detail = site.call("GET", &path, Value::Null, 200).await;
+    assert_eq!(detail["retryable_ids"], json!([2, 3]));
+    assert_eq!(detail["items"][1]["to"], "desk-a");
+    assert!(
+        detail["items"][1]["diagnostic"]["retry_recommended"]
+            .as_bool()
+            .unwrap()
+    );
+    for item in detail["items"].as_array().unwrap() {
+        assert!(item["duration_ms"].is_u64());
+        assert!(item["completed_at"].is_u64());
+        assert!(item.get("route_guard").is_none());
+    }
+    for ids in [json!([]), json!([2, 2]), json!([-1])] {
+        site.call("POST", &retry, json!({"ids":ids}), 400).await;
+    }
+    site.call("POST", &retry, json!({"ids":[1,2]}), 409).await;
+    site.call("POST", &retry, json!({"ids":[2,10]}), 409).await;
+    assert_eq!(
+        site.request(
+            "POST",
+            &retry,
+            "session",
+            "application/json",
+            r#"{"ids":[2],"to":"external"}"#
+        )
+        .await
+        .status(),
+        422
+    );
+    assert_eq!(site.list().await["total"], 3);
+    let r = site.call("POST", &retry, json!({"ids":[3]}), 202).await;
+    assert_eq!(r["count"], 1);
+    let child = site
+        .call(
+            "GET",
+            &format!("/api/batches/{}", r["uuid"].as_str().unwrap()),
+            Value::Null,
+            200,
+        )
+        .await;
+    assert_eq!(child["items"][0]["retry_of"], original["uuid"]);
+    assert_eq!(child["items"][0]["to"], "desk-b");
+    assert_eq!(child["items"].as_array().unwrap().len(), 1);
+    let detail = site.call("GET", &path, Value::Null, 200).await;
+    assert_eq!(detail["retryable_ids"], json!([2]));
+    assert_eq!(detail["items"][2]["retry_uuid"], r["uuid"]);
+    site.call("POST", &retry, json!({"ids":[3]}), 409).await;
+    timeout(Duration::from_secs(3), async {
+        while site.list().await["items"][0]["status"] != "failed" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut changed = group;
+    changed["members"][1]["to"] = json!("someone-new");
+    site.call("PUT", "/api/channels/3", changed, 200).await;
+    assert_eq!(
+        site.call("GET", &path, Value::Null, 200).await["retryable_ids"],
+        json!([])
+    );
+    site.call("POST", &retry, json!({"ids":[2]}), 409).await;
+    assert_eq!(site.list().await["total"], 4);
+}
+
+#[tokio::test]
+async fn admin_and_issuer_share_one_atomic_retry_claim() {
+    let (site, key) = team().await;
+    let doc = send(&site, &key).await;
+    let uuid = doc["uuid"].as_str().unwrap();
+    let admin = format!("/api/batches/{uuid}/retry");
+    let issuer = format!("/api/message/{uuid}/retry");
+    let (a, b) = tokio::join!(
+        site.request(
+            "POST",
+            &admin,
+            "session",
+            "application/json",
+            r#"{"ids":[2]}"#
+        ),
+        site.request("POST", &issuer, &key, "", "")
+    );
+    let mut codes = [a.status().as_u16(), b.status().as_u16()];
+    codes.sort();
+    assert_eq!(codes, [202, 409]);
+    let rows = site.list().await;
+    assert_eq!(rows["total"], 3);
+    assert_eq!(rows["items"][0]["retry_of"], doc["uuid"]);
+    assert_eq!(rows["items"][0]["to"], "private");
+}
+
+#[tokio::test]
+async fn admin_cannot_retry_a_legacy_failure_without_a_route_guard() {
+    let (site, key) = team().await;
+    let doc = send(&site, &key).await;
+    let uuid = doc["uuid"].as_str().unwrap();
+    let db = tokio_rusqlite::rusqlite::Connection::open(site._data.path().join("push.db")).unwrap();
+    db.execute("UPDATE messages SET route_guard=NULL", [])
+        .unwrap();
+    site.call(
+        "POST",
+        &format!("/api/batches/{uuid}/retry"),
+        json!({"ids":[2]}),
+        409,
+    )
+    .await;
+    assert_eq!(
+        site.request("POST", &format!("/api/message/{uuid}/retry"), &key, "", "")
+            .await
+            .status(),
+        202
+    );
+}

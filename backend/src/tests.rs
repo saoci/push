@@ -1,3 +1,6 @@
+mod access;
+mod backup;
+mod channel_ops;
 mod github;
 mod hooks;
 use super::*;
@@ -24,6 +27,14 @@ impl Site {
     }
 
     async fn with_github(local_hooks: bool, github: api::github::Github) -> Self {
+        Self::with_runtime(local_hooks, github, Default::default()).await
+    }
+
+    async fn with_runtime(
+        local_hooks: bool,
+        github: api::github::Github,
+        runtime: runtime::Runtime,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = store::Db::open(dir.path().join("push.db")).await.unwrap();
         let app = Arc::new(App {
@@ -31,8 +42,10 @@ impl Site {
             auth: auth::Auth::new(ADMIN.into()).unwrap(),
             github,
             local_hooks,
+            aliases: api::compat::aliases("").unwrap(),
             capacity: Arc::new(Semaphore::new(32)),
-            runtime: Default::default(),
+            backup_slots: Arc::new(Semaphore::new(2)),
+            runtime,
         });
         runtime::start(&app).await.unwrap();
         let router = router(app);

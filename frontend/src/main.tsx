@@ -73,6 +73,7 @@ function Console({
   const [exiting, setExiting] = useState(false)
   const selected = usable.find((c) => c.is_default)
   const failures = report?.results.filter((r) => r.status === "failed") ?? []
+  const active = report?.results.some((r) => r.status === "queued" || r.status === "pending")
 
   useEffect(() => {
     function onHash() {
@@ -109,6 +110,8 @@ function Console({
   }
   const historyProps = {
     channels: usable,
+    filterChannels: channels,
+    shareHours: preferences.data?.share ? preferences.data.share_hours : null,
     revision: recordsVersion,
     live,
     refresh,
@@ -152,18 +155,19 @@ function Console({
         {report && (
           <div role="status" className={"notice " + (report.success ? "positive" : "negative")}>
             <div>
-              {report.results.some((m) => m.status === "queued")
-                ? "已加入队列，可在消息记录中查看投递结果"
+              {report.replayed && "已找到原批次，未重复发送。"}
+              {active
+                ? "消息已受理，可在消息记录中查看投递结果"
                 : report.success
-                  ? "已成功发送到 " + report.results.length + " 个通道"
+                  ? "已成功发送到 " + report.results.length + " 个目标"
                   : "成功 " +
                     (report.results.length - failures.length) +
                     " 个，未确认成功 " +
                     failures.length +
                     " 个"}
-              {failures.map((msg) => (
-                <p key={msg.channel_id}>
-                  {msg.channel} · {statusLabels[msg.failure_kind ?? msg.status]} · {msg.error}
+              {failures.map((msg, index) => (
+                <p key={msg.id || index}>
+                  {msg.channel}{msg.to && " · " + msg.to} · {statusLabels[msg.failure_kind ?? msg.status]} · {msg.error}
                 </p>
               ))}
             </div>
@@ -193,6 +197,7 @@ function Console({
               <PanelLoading label="正在加载通道" />
             ) : (
               <Channels
+                revision={recordsVersion}
                 channels={channels}
                 persist={persist}
                 onChange={refresh}
@@ -201,10 +206,11 @@ function Console({
               />
             ))}
           {page === 2 && <Messages {...historyProps} />}
-          {page === 3 && <Webhooks channels={channels} revision={revision} refresh={refresh} />}
+          {page === 3 && <Webhooks channels={channels} persist={persist} revision={revision} refresh={refresh} />}
           {page === 4 && <Guide />}
           {page === 5 && (
             <Settings
+              channels={channels}
               revision={revision}
               refresh={refresh}
               preferences={preferences}
@@ -280,7 +286,7 @@ function Login({
       if (!form) return await startGithub()
       const key = String(new FormData(form).get("key")).trim()
       if (!key) return setError("请输入管理令牌")
-      setSession(await api<Session>("session", "POST", undefined, key))
+      setSession(await api<Session>("session", "POST", undefined, { token: key }))
     } catch (e) {
       setError(reason(e))
     } finally {

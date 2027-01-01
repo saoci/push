@@ -32,7 +32,7 @@ pub(super) fn feishu(m: &Message, mentions: &str) -> (&'static str, Value) {
     }
 }
 
-fn discord(m: &Message) -> Value {
+pub(super) fn discord(m: &Message) -> Value {
     let text = if m.render_mode == "raw" {
         m.text()
     } else {
@@ -49,7 +49,7 @@ fn discord(m: &Message) -> Value {
     json!({"content":format!("{prefix}{text}"),"allowed_mentions":{"parse":[],"users":ids}})
 }
 
-fn wecom(m: &Message) -> Value {
+pub(super) fn wecom(m: &Message) -> Value {
     if m.render_mode != "raw" {
         let prefix = to_list(&m.to)
             .into_iter()
@@ -166,13 +166,23 @@ pub async fn send(ch: &Channel, m: &Message, local: bool) -> Delivery<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "系统时间无效")?;
     let (url, body) = request(ch, m, now.as_millis())?;
+    if ch.kind == "webhook"
+        && let Some(http) = &ch.config.http
+    {
+        return http
+            .send(url, &body, ch.config.receipt.as_ref(), local)
+            .await;
+    }
     let allow = local && matches!(ch.kind.as_str(), "webhook" | "onebot" | "bark");
     let mut req = transport::post(url, &body, allow).await?;
     if ch.kind == "onebot" && !ch.secret.is_empty() {
         req = req.bearer_auth(&ch.secret)
     }
+    if let Some(receipt) = &ch.config.receipt {
+        return receipt.check(&transport::read(req, true).await?);
+    }
     let check = !matches!(ch.kind.as_str(), "webhook" | "discord");
-    let reply = transport::read(req, check).await?;
+    let reply = transport::read_for(req, check, &ch.kind).await?;
     if check {
         accepted(&ch.kind, &reply)?;
     }

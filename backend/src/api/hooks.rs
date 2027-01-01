@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    auth::Scope,
+    auth::{self, Scope},
     store::hooks::{Entry, Hook},
 };
 use serde_json::{Value, json};
@@ -11,9 +11,10 @@ pub struct Sample {
     payload: Value,
 }
 
-pub async fn preview(Json(sample): Json<Sample>) -> Result<Json<Value>> {
+pub async fn preview(State(app): State<Shared>, Json(sample): Json<Sample>) -> Result<Json<Value>> {
     sample.hook.validate()?;
     let plan = sample.hook.transform(&sample.payload)?.normalize(false)?;
+    app.db.check_hook(sample.hook).await?;
     Ok(Json(json!({"message":plan.body,"async":plan.queued})))
 }
 
@@ -46,15 +47,26 @@ pub async fn rotate(State(app): State<Shared>, Path(id): Path<i64>) -> Result<Js
 pub async fn receive(
     State(app): State<Shared>,
     Path(key): Path<String>,
+    headers: axum::http::HeaderMap,
     bytes: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<Value>)> {
+    let hash = auth::digest(&key);
     let hook = app.db.hook(key).await?;
     let payload =
         serde_json::from_slice(&bytes).map_err(|_| invalid("Webhook 需要 JSON 请求体"))?;
-    let plan = hook.transform(&payload)?.normalize(false)?;
-    let (status, Json(report)) = push::dispatch(app, Scope::Fixed(hook.channel_id), plan).await?;
+    let mut plan = hook.transform(&payload)?.normalize(false)?;
+    plan.idempotency = push::idempotency_key(&headers)?;
+    // Re-check both the key and the rule version in the reservation transaction.
+    let scope = Scope::Hook {
+        hash,
+        revision: hook.revision,
+    };
+    let (status, Json(report)) = push::dispatch(app, scope, plan).await?;
     Ok((
         status,
-        Json(json!({"success":report.success,"uuid":report.uuid})),
+        Json(
+            json!({"success":report.success,"uuid":report.uuid,"persisted":report.persisted,
+                "queryable":report.queryable, "replayed": report.replayed}),
+        ),
     ))
 }

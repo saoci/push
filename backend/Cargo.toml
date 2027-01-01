@@ -7,7 +7,7 @@ repository = "https://github.com/saoci/push"
 description = "Self-hosted, single-user message delivery service"
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "query", "tokio", "ws"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util"] }
 tokio-rusqlite = { version = "0.11", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
@@ -17,6 +17,7 @@ serde_urlencoded = "0.7"
 subtle = "2"
 getrandom = "0.4"
 include_dir = "0.7"
+ipnet = "2"
 base64 = "0.22"
 ring = "0.17"
 futures-util = "0.3"

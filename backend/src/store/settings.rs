@@ -23,17 +23,21 @@ pub struct LoginMethods {
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct Settings {
+pub struct Settings<Hours = u32> {
     pub persist: bool,
     pub share: bool,
+    #[serde(default)]
+    pub share_hours: Hours,
     pub base_url: String,
     pub retention_days: u32,
     pub rpm: u32,
+    #[serde(default)]
+    pub idempotency_hours: Hours,
 }
 
 pub(super) fn read_settings(db: &sql::Connection) -> Result<Settings> {
     Ok(db.query_row(
-        "SELECT persist,share,base_url,retention_days,rpm FROM settings WHERE id=1",
+        "SELECT persist,share,base_url,retention_days,rpm,idempotency_hours,share_hours FROM settings WHERE id=1",
         [],
         |r| {
             Ok(Settings {
@@ -42,6 +46,8 @@ pub(super) fn read_settings(db: &sql::Connection) -> Result<Settings> {
                 base_url: r.get(2)?,
                 retention_days: r.get(3)?,
                 rpm: r.get(4)?,
+                idempotency_hours: r.get(5)?,
+                share_hours: r.get(6)?,
             })
         },
     )?)
@@ -140,7 +146,7 @@ impl Db {
         self.run(|db| read_settings(db)).await
     }
 
-    pub async fn configure(&self, mut cfg: Settings) -> Result<Settings> {
+    pub async fn configure(&self, mut cfg: Settings<impl Into<Option<u32>>>) -> Result<Settings> {
         cfg.base_url = cfg.base_url.trim().trim_end_matches('/').to_string();
         if cfg.share && (!cfg.persist || cfg.base_url.is_empty()) {
             return Err(invalid("分享消息需要开启记录保存并填写服务地址"));
@@ -161,6 +167,16 @@ impl Db {
                 ));
             }
         }
+        // Older consoles omit both lifetimes. Keep the stored limits atomically
+        // so updating another setting cannot silently create permanent links.
+        let share_hours = cfg.share_hours.into();
+        let idempotency_hours = cfg.idempotency_hours.into();
+        if share_hours.is_some_and(|n| n > 87600) {
+            return Err(invalid("分享有效期最多 87600 小时，0 表示长期有效"));
+        }
+        if idempotency_hours.is_some_and(|n| !(1..=168).contains(&n)) {
+            return Err(invalid("幂等有效期需为 1 至 168 小时"));
+        }
         if cfg.retention_days > 3650 || !(1..=60000).contains(&cfg.rpm) {
             return Err(invalid(
                 "保留天数应为 0 至 3650，每分钟请求上限为 1 至 60000",
@@ -176,32 +192,46 @@ impl Db {
                 channels::check_default_storage(&tx, &by_id(&tx, default)?)?;
             }
             if !cfg.share || cfg.base_url != read_settings(&tx)?.base_url {
-                tx.execute("UPDATE messages SET link=NULL WHERE link IS NOT NULL", [])?;
+                tx.execute("UPDATE messages SET link=NULL,share_expires_at=NULL WHERE link IS NOT NULL OR share_expires_at IS NOT NULL", [])?;
             }
             tx.execute(
-                "UPDATE settings SET persist=?,share=?,base_url=?,retention_days=?,rpm=?
+                "UPDATE settings SET persist=?,share=?,base_url=?,retention_days=?,rpm=?,
+                 idempotency_hours=coalesce(?,idempotency_hours),share_hours=coalesce(?,share_hours)
                  WHERE id=1",
                 params![
                     cfg.persist,
                     cfg.share,
                     cfg.base_url,
                     cfg.retention_days,
-                    cfg.rpm
+                    cfg.rpm,
+                    idempotency_hours,
+                    share_hours
                 ],
             )?;
+            let saved = read_settings(&tx)?;
             tx.commit()?;
-            Ok(cfg)
+            Ok(saved)
         })
         .await
     }
 
     pub async fn prune(&self) -> Result<usize> {
         self.run(|db| {
+            db.execute(
+                "DELETE FROM idempotency WHERE expires_at<=unixepoch() AND NOT EXISTS(
+                    SELECT 1 FROM messages WHERE batch=idempotency.batch AND status='pending'
+                 )",
+                [],
+            )?;
+            let revoked = db.execute(
+                "UPDATE messages SET link=NULL WHERE link IS NOT NULL AND share_expires_at<=unixepoch()",
+                [],
+            )?;
             let days = read_settings(db)?.retention_days;
             if days == 0 {
-                return Ok(0);
+                return Ok(revoked);
             }
-            Ok(db.execute(
+            Ok(revoked + db.execute(
                 "DELETE FROM messages WHERE status!='pending' AND created_at<unixepoch()-(?*86400)",
                 [days],
             )?)

@@ -406,3 +406,416 @@ async fn nonpersistent_mode_always_has_a_usable_default() {
     assert_eq!(report["results"][0]["channel"], "desktop");
     assert_eq!(site.list().await["total"], 0);
 }
+
+#[tokio::test]
+async fn legacy_inputs_respect_case_aliases_and_refuse_ambiguous_destinations() {
+    let site = Site::new(false).await;
+    site.call(
+        "POST",
+        "/api/channels",
+        json!({
+            "name":"desk","kind":"websocket","secret":"test-offline-client-secret","enabled":true
+        }),
+        201,
+    )
+    .await;
+    let data = json!({"content":"notice","Channel":"desk","OpenId":"tester","unused":1});
+    let doc = site.call("POST", "/push/admin", data.clone(), 502).await;
+    assert_eq!(doc["results"][0]["channel"], "desk");
+    assert_eq!(doc["results"][0]["to"], "tester");
+    assert_eq!(doc["queryable"], true);
+    assert_eq!(doc["persisted"], true);
+    site.call("POST", "/push", data, 400).await;
+    for bad in [
+        r#"{"content":"x","Channel":"desk","channel":"wrong"}"#,
+        r#"{"content":"x","channel":"desk","channel":"wrong"}"#,
+        r#"{"content":"x","To":"x","openid":"y"}"#,
+    ] {
+        assert_eq!(
+            site.request("POST", "/push/admin", PUSH, "application/json", bad)
+                .await
+                .status(),
+            400
+        );
+    }
+    for (method, path, mime, body) in [
+        ("GET", "/push/admin?Content=x&Channel=desk&extra=1", "", ""),
+        (
+            "POST",
+            "/push/admin",
+            "application/x-www-form-urlencoded",
+            "Content=x&Channel=desk&extra=1",
+        ),
+        (
+            "POST",
+            "/push/admin",
+            "multipart/form-data; boundary=b",
+            "--b\r\nContent-Disposition: form-data; name=\"Content\"\r\n\r\nx\r\n--b\r\nContent-Disposition: form-data; name=\"Channel\"\r\n\r\ndesk\r\n--b--\r\n",
+        ),
+    ] {
+        let resp = site.request(method, path, PUSH, mime, body).await;
+        assert_eq!(resp.status(), 502);
+        let msg: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(msg["results"][0]["channel"], "desk");
+    }
+    assert_eq!(site.list().await["total"], 4);
+}
+
+#[tokio::test]
+async fn unavailable_status_is_explicit_in_both_push_apis() {
+    let site = Site::new(false).await;
+    site.call(
+        "POST",
+        "/api/channels",
+        json!({
+            "name":"desk","kind":"websocket","secret":"test-offline-client-secret","enabled":true
+        }),
+        201,
+    )
+    .await;
+    site.call("PUT", "/api/channels/2/default", Value::Null, 204)
+        .await;
+    let mut cfg = site.call("GET", "/api/settings", Value::Null, 200).await;
+    cfg["persist"] = json!(false);
+    site.call("PUT", "/api/settings", cfg, 200).await;
+    for path in ["/push", "/push/admin"] {
+        let report = site.call("POST", path, json!({"content":"x"}), 502).await;
+        assert_eq!(report["persisted"], false);
+        assert_eq!(report["queryable"], false);
+        assert!(report["uuid"].is_string());
+    }
+    assert_eq!(site.list().await["total"], 0);
+}
+
+#[tokio::test]
+async fn repeated_group_channel_delivers_once_per_recipient_across_groups() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::time::{Duration, timeout};
+    use tokio_tungstenite::{connect_async, tungstenite::Message as Frame};
+
+    let site = Site::new(false).await;
+    let secret = "loopback-group-websocket-client";
+    site.call(
+        "POST",
+        "/api/channels",
+        json!({
+            "name":"bot","kind":"websocket","secret":secret,"enabled":true
+        }),
+        201,
+    )
+    .await;
+    let mut group = json!({"kind":"group","name":"alpha","enabled":true,
+        "members":[{"id":2,"to":"user-a"},{"id":2,"to":"user-b"}]});
+    site.call("POST", "/api/channels", group.clone(), 201).await;
+    group["members"].as_array_mut().unwrap().reverse();
+    let updated = site
+        .call("PUT", "/api/channels/3", group.clone(), 200)
+        .await;
+    assert_eq!(updated["members"], group["members"]);
+    group["name"] = json!("beta");
+    site.call("POST", "/api/channels", group.clone(), 201).await;
+    group["members"][1]["to"] = json!("user-b");
+    site.call("PUT", "/api/channels/3", group, 400).await;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = site.router.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut client, _) = connect_async(format!(
+        "ws://{addr}/api/register_client/bot?secret={secret}"
+    ))
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(5), async {
+        while let Some(frame) = client.next().await {
+            if matches!(frame.unwrap(), Frame::Ping(_)) {
+                client.flush().await.unwrap();
+                break;
+            }
+        }
+        let result = site
+            .call(
+                "POST",
+                "/push",
+                json!({"channel":"alpha,beta","content":"ok"}),
+                200,
+            )
+            .await;
+        let items = result["results"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["to"], "user-b");
+        assert_eq!(items[1]["to"], "user-a");
+        assert_ne!(items[0]["id"], items[1]["id"]);
+        let mut users = Vec::new();
+        while users.len() < 2 {
+            if let Frame::Text(data) = client.next().await.unwrap().unwrap() {
+                let frame: Value = serde_json::from_str(&data).unwrap();
+                if frame["uuid"] == result["uuid"] {
+                    users.push(frame["to"].as_str().unwrap().to_owned());
+                }
+            }
+        }
+        users.sort();
+        assert_eq!(users, ["user-a", "user-b"]);
+        let dedup = site
+            .call(
+                "POST",
+                "/push",
+                json!({"channel":"alpha","content":"override","to":"one|one"}),
+                200,
+            )
+            .await;
+        assert_eq!(dedup["results"].as_array().unwrap().len(), 1);
+        assert_eq!(dedup["results"][0]["to"], "one");
+        let token = site
+            .call("POST", "/api/channels/3/token", Value::Null, 200)
+            .await;
+        let key = token["token"].as_str().unwrap();
+        let report = reply(&site, "POST", "/push", key, json!({"content":"own"}), 200).await;
+        assert_eq!(report["results"].as_array().unwrap().len(), 2);
+        let status = reply(
+            &site,
+            "GET",
+            &format!("/api/message/status/{}", report["uuid"].as_str().unwrap()),
+            key,
+            Value::Null,
+            200,
+        )
+        .await;
+        for user in ["user-a", "user-b"] {
+            assert!(!report.to_string().contains(user));
+            assert!(!status.to_string().contains(user));
+        }
+        reply(
+            &site,
+            "POST",
+            "/push",
+            key,
+            json!({"content":"override","to":"a|b"}),
+            403,
+        )
+        .await;
+        assert_eq!(site.list().await["total"], 5);
+    })
+    .await
+    .unwrap();
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn repeated_group_targets_are_bounded_and_disabled_members_fail_atomically() {
+    let site = Site::new(false).await;
+    site.call("POST","/api/channels",json!({
+        "name":"offline","kind":"websocket","secret":"loopback-group-websocket-key","enabled":true
+    }),201).await;
+    let members = (1..=16)
+        .map(|i| json!({"id":2,"to":i.to_string()}))
+        .collect::<Vec<_>>();
+    let mut group = json!({"name":"team","kind":"group","enabled":true,"members":members});
+    site.call("POST", "/api/channels", group.clone(), 201).await;
+    group["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":1}));
+    site.call("PUT", "/api/channels/3", group, 400).await;
+    let send = json!({"content":"bound","channel":"team,本地收件箱"});
+    site.call("POST", "/push", send, 400).await;
+    assert_eq!(site.list().await["total"], 0);
+    let result = site
+        .call(
+            "POST",
+            "/push",
+            json!({"content":"only","channel":"team"}),
+            502,
+        )
+        .await;
+    assert_eq!(result["results"].as_array().unwrap().len(), 16);
+    assert_eq!(site.list().await["total"], 16);
+    site.call(
+        "PUT",
+        "/api/channels/2",
+        json!({"kind":"websocket","name":"offline","enabled":false}),
+        200,
+    )
+    .await;
+    site.call(
+        "POST",
+        "/push",
+        json!({"content":"blocked","channel":"team"}),
+        400,
+    )
+    .await;
+    assert_eq!(site.list().await["total"], 16);
+}
+
+#[tokio::test]
+async fn repeated_group_members_compare_effective_targets_without_exposing_defaults() {
+    let site = Site::new(false).await;
+    let tg=site.call("POST","/api/channels",json!({
+        "name":"bot","kind":"telegram","secret":"123:abc","target":"secret-chat","enabled":true
+    }),201).await;
+    assert!(!tg.to_string().contains("secret-chat"));
+    site.call(
+        "POST",
+        "/api/channels",
+        json!({
+            "name":"hook","kind":"webhook","secret":"https://example.org","enabled":true,
+            "config":{"template":{"text":"$$to $content"}}
+        }),
+        201,
+    )
+    .await;
+    let mut group = json!({"name":"group","kind":"group","enabled":true,
+        "members":[{"id":2},{"id":2,"to":"secret-chat"}]});
+    site.call("POST", "/api/channels", group.clone(), 400).await;
+    group["members"] = json!([{"id":3,"to":"a"},{"id":3,"to":"b"}]);
+    site.call("POST", "/api/channels", group.clone(), 400).await;
+    site.call(
+        "PUT",
+        "/api/channels/3",
+        json!({"name":"hook","kind":"webhook","enabled":true,
+        "config":{"template":{"text":"$content","destination":"$to"}}}),
+        200,
+    )
+    .await;
+    site.call("POST", "/api/channels", group, 201).await;
+    assert_eq!(site.list().await["total"], 0);
+}
+
+#[tokio::test]
+async fn editing_a_channel_cannot_collapse_independent_group_destinations() {
+    let site = Site::new(false).await;
+    let mut hook = json!({"name":"endpoint","kind":"webhook","enabled":true,"secret":"https://example.org/notify",
+        "config":{"template":{"recipient":"$to"}}});
+    site.call("POST", "/api/channels", hook.clone(), 201).await;
+    site.call(
+        "POST",
+        "/api/channels",
+        json!({"name":"ops","kind":"group","enabled":true,
+        "members":[{"id":2,"to":"a"},{"id":2,"to":"b"}]}),
+        201,
+    )
+    .await;
+    hook["config"]["template"] = json!({"body":"$content"});
+    site.call("PUT", "/api/channels/2", hook, 400).await;
+    let list = site.call("GET", "/api/channels", Value::Null, 200).await;
+    assert_eq!(list[1]["config"]["template"]["recipient"], "$to");
+}
+
+#[tokio::test]
+async fn overlapping_email_lists_fail_before_any_message_is_reserved() {
+    let site = Site::new(true).await;
+    site.call(
+        "POST",
+        "/api/channels",
+        json!({"name":"mail","kind":"smtp","enabled":true,
+        "target":"a@example.org|b@example.org",
+        "config":{"server":"127.0.0.1","from":"from@example.org","port":465,"tls":"tls"}}),
+        201,
+    )
+    .await;
+    let group = |name: &str, members: Value| json!({"name":name,"kind":"group","enabled":true,"members":members});
+    for list in [
+        "b@example.org",
+        "b@example.org|a@example.org",
+        "b@example.org|c@example.org",
+        "b@EXAMPLE.org|c@example.org",
+        "c@example.org|c@EXAMPLE.ORG",
+    ] {
+        site.call(
+            "POST",
+            "/api/channels",
+            group("overlap", json!([{"id":2},{"id":2,"to":list}])),
+            400,
+        )
+        .await;
+    }
+    site.call(
+        "POST",
+        "/api/channels",
+        group("more", json!([{"id":2,"to":"b@example.org|c@example.org"}])),
+        201,
+    )
+    .await;
+    site.call(
+        "POST",
+        "/push",
+        json!({"content":"no duplicates","channel":"more,mail","async":true}),
+        400,
+    )
+    .await;
+    assert_eq!(site.list().await["total"], 0);
+}
+
+#[test]
+fn comparison_keeps_opaque_recipients_and_canonicalizes_address_sets() {
+    let mut seen = delivery::Recipients::default();
+    let mut channel = store::Channel {
+        id: 2,
+        kind: "smtp".into(),
+        target: "Mai@example.org|kai@example.org".into(),
+        ..Default::default()
+    };
+    assert!(seen.insert(&channel, "").unwrap());
+    assert!(
+        !seen
+            .insert(&channel, "kai@example.org|Mai@EXAMPLE.ORG")
+            .unwrap()
+    );
+    assert!(seen.insert(&channel, "mai@example.org").unwrap());
+    assert!(
+        seen.insert(&channel, "new@example.org|kai@example.org")
+            .is_err()
+    );
+    channel.id = 3;
+    channel.kind = "websocket".into();
+    for opaque in ["a|b", "b|a", "a", "@all"] {
+        assert!(seen.insert(&channel, opaque).unwrap());
+    }
+    channel.id = 4;
+    channel.kind = "wecom_app".into();
+    assert!(seen.insert(&channel, "@all").unwrap());
+    assert!(seen.insert(&channel, "someone").is_err());
+}
+
+#[tokio::test]
+async fn unrecorded_fanout_preserves_input_order_when_jobs_finish_out_of_order() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let service = Router::new().fallback(post(|| async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        StatusCode::NO_CONTENT
+    }));
+    let task = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let site = Site::new(true).await;
+    site.call(
+        "POST",
+        "/api/channels",
+        json!({"name":"slow","kind":"webhook","secret":address,"enabled":true}),
+        201,
+    )
+    .await;
+    site.call("POST","/api/channels",json!({"name":"offline","kind":"websocket","secret":"unrecorded-offline-socket","enabled":true}),201).await;
+    site.call("PUT", "/api/channels/2/default", Value::Null, 204)
+        .await;
+    let mut cfg = site.call("GET", "/api/settings", Value::Null, 200).await;
+    cfg["persist"] = json!(false);
+    site.call("PUT", "/api/settings", cfg, 200).await;
+    let result = site
+        .call(
+            "POST",
+            "/push",
+            json!({"content":"two targets","channel":"slow,offline"}),
+            502,
+        )
+        .await;
+    assert_eq!(result["persisted"], false);
+    assert_eq!(result["results"][0]["channel"], "slow");
+    assert_eq!(result["results"][0]["status"], "success");
+    assert_eq!(result["results"][1]["channel"], "offline");
+    assert_eq!(result["results"][1]["status"], "failed");
+    assert_eq!(site.list().await["total"], 0);
+    task.abort();
+}

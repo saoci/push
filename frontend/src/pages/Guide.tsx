@@ -6,6 +6,7 @@ import { CopyValue } from "../components/Secrets"
 const examples = {
   basic: "发送消息",
   group: "群组与 Markdown",
+  once: "防止重复投递",
   async: "异步投递",
   status: "查询状态",
   retry: "重试明确失败项",
@@ -20,9 +21,13 @@ function sample(kind: Example) {
   let path = "/push"
   let auth = '  -H "Authorization: Bearer $PUSH_TOKEN"'
   let note =
-    "在「设置」中生成全局推送令牌，或在通道的更多操作中生成独立令牌。独立令牌仅能向绑定通道的预设接收人发送，调用时省略 channel 和 to。"
+    "在「设置」中为脚本创建应用令牌并保存为 PUSH_TOKEN。也可使用已有的全局或通道令牌。绑定通道时省略 channel 和 to。"
   let payload: Record<string, unknown> | undefined = { title: "部署完成", content: "所有实例运行正常" }
   switch (kind) {
+    case "once":
+      auth += ' \\\n  -H "Idempotency-Key: $EVENT_ID"'
+      note = "开启消息记录，将 EVENT_ID 设为事件的唯一编号。超时重试时复用相同编号和消息，返回原 uuid 和 replayed。相同编号改发其他内容会返回 409。"
+      break
     case "group":
       payload = {
         channel: "生产告警",
@@ -30,7 +35,7 @@ function sample(kind: Example) {
         content: "**校验通过**",
         render_mode: "markdown",
       }
-      note = "先创建名为「生产告警」的通道群组。也可以把 channel 换为 channels 数组，列出多个通道名。"
+      note = "先创建名为「生产告警」的通道群组，同一通道可添加多个不同的接收人。也可把 channel 换为 channels 数组，列出多个通道名。"
       break
     case "async":
       payload = { ...payload, async: true }
@@ -58,7 +63,7 @@ function sample(kind: Example) {
       auth = ""
       payload = { repository: { name: "Push" }, release: { tag_name: "v0.3.0" } }
       note =
-        "在 Webhook 页面创建接口并保留默认规则，将 HOOK_KEY 设为所生成地址的最后一段。接口只会投递到已绑定的通道。"
+        "在 Webhook 页面选择 GitHub 版本发布，指定固定通道或跟随默认通道。将 HOOK_KEY 设为所生成地址的最后一段。"
       break
     case "socket":
       return {
@@ -131,6 +136,9 @@ export default function Guide() {
             ["url", "可选 HTTP(S) 原文链接。"],
             ["render_mode", "raw 为纯文本，markdown 为富文本，code 为代码块。具体显示取决于接收平台。"],
             ["async", "传 true 时先排队，返回 uuid。关闭记录保存后仅支持同步外部投递。"],
+            ["persisted", "是否已保存记录。queryable 为 false 时，当前凭证无法查询该批次。"],
+            ["replayed", "为 true 表示命中原幂等键，未重复投递。"],
+            ["diagnostic", "失败时提供脱敏错误码、检查建议和重试建议。duration_ms 为投递耗时。"],
             ["results", "同步投递失败时返回 HTTP 502。请检查每个目标的状态和 failure_kind。"],
             ["failure_kind", "rejected 表示明确失败，unknown 结果未知，partial 部分送达。后两种需先核实接收情况。"],
           ].map(([k, v]) => (

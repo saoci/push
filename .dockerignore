@@ -15,3 +15,5 @@
 !frontend/public/push.svg
 !frontend/src/
 !frontend/src/**
+!frontend/tests/
+!frontend/tests/**

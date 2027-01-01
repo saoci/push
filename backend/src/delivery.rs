@@ -34,8 +34,14 @@ fn host(url: &Url) -> &str {
     url.host_str().unwrap_or_default().trim_matches(['[', ']'])
 }
 
+mod diagnostics;
+pub use diagnostics::{Diagnostic, diagnostic};
+pub(crate) mod outbound;
+mod receipt;
+mod segments;
+pub use receipt::Receipt;
 mod validate;
-pub use validate::{validate, validate_recipient};
+pub use validate::{Recipients, validate};
 
 pub mod apps;
 mod bots;
@@ -75,6 +81,7 @@ fn signature(key: &str, input: &str) -> String {
 fn target<'a>(ch: &'a Channel, m: &'a Message) -> &'a str {
     if m.to.is_empty() { &ch.target } else { &m.to }
 }
+
 impl Message {
     fn link(&self) -> &str {
         if !self.url.is_empty() {
@@ -156,33 +163,87 @@ fn accepted(kind: &str, reply: &Value) -> Delivery<()> {
     };
     match ok {
         Some(true) => Ok(()),
-        Some(false) => Err(REJECTED.into()),
+        Some(false) => Err(diagnostics::rejection(kind, reply)),
         None => Err(Failure::unconfirmed()),
     }
 }
 
-pub async fn send(app: &crate::App, ch: &Channel, m: &Message) -> Option<Failure> {
-    let send = async {
-        match ch.kind.as_str() {
-            "inbox" => Ok(()),
-            "smtp" => smtp::send(ch, m, app.local_hooks).await,
-            "websocket" => app.runtime.clients.send(ch, m).await,
-            "wecom_app" | "wechat_test" | "feishu_app" => apps::send(app, ch, m).await,
-            "tencent_alarm" => tencent::send(ch, m).await,
-            "telegram" => telegram::send(ch, m).await,
-            _ => bots::send(ch, m, app.local_hooks).await,
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(30), send)
+async fn bounded(
+    timeout: Duration,
+    deliver: impl AsyncFnOnce(&mut usize) -> Delivery<()>,
+) -> Delivery<()> {
+    let mut confirmed = 0;
+    let result = tokio::time::timeout(timeout, deliver(&mut confirmed))
         .await
-        .unwrap_or_else(|_| Err(Failure::Unknown("投递超时，结果未知".into())))
-        .err()
+        .unwrap_or_else(|_| Err(Failure::Unknown("投递超时，结果未知".into())));
+    result.map_err(|failure| {
+        if confirmed == 0 {
+            return failure;
+        }
+        let (Failure::Rejected(reason) | Failure::Unknown(reason) | Failure::Partial(reason)) =
+            failure;
+        Failure::Partial(format!(
+            "前 {confirmed} 段已发送，后续投递中断。{reason}。请勿整条重发"
+        ))
+    })
+}
+
+pub async fn send(app: &crate::App, ch: &Channel, m: &Message) -> Option<Failure> {
+    bounded(Duration::from_secs(30), async |confirmed| {
+        if ch.kind == "telegram" {
+            return telegram::send(ch, m, confirmed).await;
+        }
+        for part in segments::split(ch, m)? {
+            match ch.kind.as_str() {
+                "inbox" => Ok(()),
+                "smtp" => smtp::send(ch, &part, app.local_hooks).await,
+                "websocket" => app.runtime.clients.send(ch, &part).await,
+                "wecom_app" | "wechat_test" | "feishu_app" => apps::send(app, ch, &part).await,
+                "tencent_alarm" => tencent::send(ch, &part).await,
+                _ => bots::send(ch, &part, app.local_hooks).await,
+            }?;
+            *confirmed += 1;
+        }
+        Ok(())
+    })
+    .await
+    .err()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn partial_sends_remain_partial_on_rejection_and_timeout() {
+        let problem = bounded(Duration::from_secs(2), async |confirmed| {
+            *confirmed = 2;
+            accepted("wecom", &json!({"errcode":45009}))
+        })
+        .await;
+        let Err(Failure::Partial(reason)) = problem else {
+            panic!()
+        };
+        assert!(reason.contains("前 2 段"));
+        let info = diagnostic("wecom", "partial", &reason);
+        assert_eq!(info.code.as_deref(), Some("45009"));
+        assert!(!info.retry_recommended);
+        for count in [0, 1] {
+            let result = bounded(Duration::from_millis(5), async |confirmed| {
+                *confirmed = count;
+                std::future::pending().await
+            })
+            .await;
+            if count == 0 {
+                assert!(matches!(result, Err(Failure::Unknown(_))));
+            } else {
+                assert!(
+                    matches!(result,Err(Failure::Partial(reason)) if reason.contains("前 1 段") && reason.contains("超时"))
+                );
+            }
+        }
+    }
 
     #[test]
     fn address_policy() {

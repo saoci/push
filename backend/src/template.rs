@@ -11,6 +11,44 @@ pub fn valid_key(key: &str) -> bool {
         && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+enum Segment<'a> {
+    Literal(&'a str),
+    Variable(&'a str),
+}
+
+// One scanner for substitution, the template editor and recipient de-duplication.
+// A doubled dollar is always literal, even next to another variable.
+fn segments(mut source: &str) -> impl Iterator<Item = Segment<'_>> {
+    std::iter::from_fn(move || {
+        if source.is_empty() {
+            return None;
+        }
+        if let Some(rest) = source.strip_prefix('$') {
+            if let Some(tail) = rest.strip_prefix('$') {
+                source = tail;
+                return Some(Segment::Literal("$"));
+            }
+            let n = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            source = &rest[n..];
+            return Some(Segment::Variable(&rest[..n]));
+        }
+        let n = source.find('$').unwrap_or(source.len());
+        let (literal, tail) = source.split_at(n);
+        source = tail;
+        Some(Segment::Literal(literal))
+    })
+}
+
+pub fn variables(source: &str) -> impl Iterator<Item = &str> {
+    segments(source).filter_map(|part| match part {
+        Segment::Variable(key) => Some(key),
+        Segment::Literal(_) => None,
+    })
+}
+
 pub fn render(template: &Value, vars: &Vars) -> Result<Value> {
     fn consume(budget: &mut usize, n: usize) -> Result<()> {
         *budget = budget
@@ -19,30 +57,17 @@ pub fn render(template: &Value, vars: &Vars) -> Result<Value> {
         Ok(())
     }
     fn interpolate(source: &str, vars: &Vars, budget: &mut usize) -> Result<String> {
-        let mut s = source;
         let mut out = String::new();
-        while let Some((before, rest)) = s.split_once('$') {
-            consume(budget, before.len())?;
-            out.push_str(before);
-            if let Some(tail) = rest.strip_prefix('$') {
-                consume(budget, 1)?;
-                out.push('$');
-                s = tail;
-                continue;
-            }
-            let n = rest
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                .count();
-            let value = vars
-                .get(&rest[..n])
-                .ok_or_else(|| invalid("模板中存在未知变量，字面量 $ 请写成 $$"))?;
+        for part in segments(source) {
+            let value = match part {
+                Segment::Literal(s) => s,
+                Segment::Variable(key) => vars
+                    .get(key)
+                    .ok_or_else(|| invalid("模板中存在未知变量，字面量 $ 请写成 $$"))?,
+            };
             consume(budget, value.len())?;
             out.push_str(value);
-            s = &rest[n..];
         }
-        consume(budget, s.len())?;
-        out.push_str(s);
         Ok(out)
     }
     fn visit(v: &mut Value, vars: &Vars, budget: &mut usize, depth: usize) -> Result<()> {
@@ -68,6 +93,15 @@ pub fn render(template: &Value, vars: &Vars) -> Result<Value> {
     let mut data = template.clone();
     visit(&mut data, vars, &mut 131072, 0)?;
     Ok(data)
+}
+
+pub fn uses(value: &Value, key: &str) -> bool {
+    match value {
+        Value::Object(obj) => obj.values().any(|v| uses(v, key)),
+        Value::Array(list) => list.iter().any(|v| uses(v, key)),
+        Value::String(s) => variables(s).any(|name| name == key),
+        _ => false,
+    }
 }
 
 pub fn check_outbound(template: &Value) -> Result<()> {

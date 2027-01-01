@@ -5,6 +5,10 @@ use crate::{
     template::{self, Vars},
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
+
+mod fields;
+pub use fields::Field;
 
 const NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, "Webhook 不存在或未启用");
 
@@ -12,9 +16,13 @@ const NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, "Webhook 不存在或未�
 #[serde(deny_unknown_fields)]
 pub struct Hook {
     pub name: String,
-    pub channel_id: i64,
+    // Missing targets must fail closed. Only an explicit null follows the default.
+    #[serde(deserialize_with = "Option::<i64>::deserialize")]
+    pub channel_id: Option<i64>,
+    #[serde(skip)]
+    pub revision: i64,
     pub enabled: bool,
-    pub fields: Vars,
+    pub fields: BTreeMap<String, Field>,
     pub template: Value,
 }
 
@@ -22,19 +30,46 @@ pub struct Hook {
 pub struct Entry {
     pub id: i64,
     pub created_at: i64,
+    pub unavailable_reason: Option<&'static str>,
     #[serde(flatten)]
     pub hook: Hook,
 }
 
-fn read(r: &sql::Row) -> sql::Result<Entry> {
+// Before v3, * and ? always meant literal object keys. Keep that behavior
+// across edits and backup/restore, without relying on SQLite JSON functions.
+pub(super) fn preserve_literal_fields(tx: &sql::Transaction) -> sql::Result<()> {
+    let rows = tx
+        .prepare("SELECT id,fields FROM hooks WHERE instr(fields,'*')>0 OR instr(fields,'?')>0")?
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<sql::Result<Vec<_>>>()?;
+    for (id, text) in rows {
+        let mut fields: BTreeMap<String, Value> =
+            serde_json::from_str(&text).map_err(|_| sql::Error::InvalidQuery)?;
+        for field in fields.values_mut() {
+            if let Some(path) = field.as_str()
+                && !path.starts_with('/')
+                && path.contains(['*', '?'])
+            {
+                *field = serde_json::json!({"path":path,"literal":true});
+            }
+        }
+        let text = serde_json::to_string(&fields).map_err(|_| sql::Error::InvalidQuery)?;
+        tx.execute("UPDATE hooks SET fields=? WHERE id=?", params![text, id])?;
+    }
+    Ok(())
+}
+
+pub(super) fn read(r: &sql::Row) -> sql::Result<Entry> {
     let json_error =
         |e| sql::Error::FromSqlConversionFailure(0, sql::types::Type::Text, Box::new(e));
     Ok(Entry {
         id: r.get("id")?,
         created_at: r.get("created_at")?,
+        unavailable_reason: None,
         hook: Hook {
             name: r.get("name")?,
             channel_id: r.get("channel_id")?,
+            revision: r.get("revision")?,
             enabled: r.get("enabled")?,
             fields: serde_json::from_str(&r.get::<_, String>("fields")?).map_err(json_error)?,
             template: serde_json::from_str(&r.get::<_, String>("template")?).map_err(json_error)?,
@@ -42,104 +77,17 @@ fn read(r: &sql::Row) -> sql::Result<Entry> {
     })
 }
 
-// Validate the grammar on save as well as on delivery. JSON Pointer is
-// the escape hatch for object keys containing reserved characters.
-fn path_parts(path: &str) -> Result<Vec<&str>> {
-    let bad = || invalid("字段路径无效，请使用点分路径、数字下标、单个 # 或 JSON Pointer");
-    let mut parts = Vec::new();
-    if path.starts_with('/') {
-        if path.split('~').skip(1).any(|s| !s.starts_with(['0', '1'])) {
-            return Err(bad());
-        }
-        return Ok(parts);
-    }
-    if path == "$" {
-        return Ok(parts);
-    }
-    let mut projection = false;
-    for (i, part) in path
-        .strip_prefix("$.")
-        .unwrap_or(path)
-        .split('.')
-        .enumerate()
-    {
-        let mut chunks = part.split('[');
-        let name = chunks.next().ok_or_else(bad)?;
-        if name == "#" && !projection {
-            projection = true;
-        } else if name == "#"
-            || name.starts_with("#(")
-            || name.contains(']')
-            || (name.is_empty() && !(i == 0 && part.starts_with('[')))
-        {
-            return Err(bad());
-        }
-        if !name.is_empty() {
-            parts.push(name);
-        }
-        for chunk in chunks {
-            let index = chunk.strip_suffix(']').ok_or_else(bad)?;
-            if !index.bytes().all(|b| b.is_ascii_digit()) || index.parse::<usize>().is_err() {
-                return Err(bad());
-            }
-            parts.push(index);
-        }
-    }
-    Ok(parts)
-}
-
-fn lookup<'a>(mut value: &'a Value, path: &[&str]) -> Option<&'a Value> {
-    for &part in path {
-        value = if value.is_array() {
-            value.get(part.parse::<usize>().ok()?)?
-        } else {
-            value.get(part)?
-        };
-    }
-    Some(value)
-}
-
-fn extract(source: &Value, path: &str) -> Result<String> {
-    let missing = || invalid("请求缺少提取规则指定的字段，或字段类型不匹配");
-    let parts = path_parts(path)?;
-    let value = if path.starts_with('/') {
-        source.pointer(path).ok_or_else(missing)?
-    } else if let Some(index) = parts.iter().position(|part| *part == "#") {
-        let items = lookup(source, &parts[..index])
-            .and_then(Value::as_array)
-            .ok_or_else(missing)?;
-        let tail = &parts[index + 1..];
-        if tail.is_empty() {
-            return Ok(items.len().to_string());
-        }
-        let values = items
-            .iter()
-            .map(|v| lookup(v, tail).ok_or_else(missing))
-            .collect::<Result<Vec<_>>>()?;
-        return serde_json::to_string(&values).map_err(|_| invalid("无法提取数组"));
-    } else {
-        lookup(source, &parts).ok_or_else(missing)?
-    };
-    Ok(value
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| value.to_string()))
-}
-
 impl Hook {
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty()
             || self.name.chars().count() > 48
             || self.fields.len() > 32
-            || self
-                .fields
-                .iter()
-                .any(|(key, path)| !template::valid_key(key) || path.is_empty() || path.len() > 256)
+            || self.fields.keys().any(|key| !template::valid_key(key))
         {
             return Err(invalid("请检查接口名与字段提取路径，最多 32 个变量"));
         }
-        for path in self.fields.values() {
-            path_parts(path)?;
+        for field in self.fields.values() {
+            field.validate()?;
         }
         let obj = self
             .template
@@ -162,15 +110,42 @@ impl Hook {
             .map(|k| (k.clone(), "preview".to_owned()))
             .collect();
         let sample = template::render(&self.template, &vars)?;
-        serde_json::from_value::<Input>(sample).map_err(|_| invalid("模板字段类型不正确"))?;
+        let mut input =
+            serde_json::from_value::<Input>(sample).map_err(|_| invalid("模板字段类型不正确"))?;
+        // The actual event supplies the URL and possibly the display format.
+        if self.template["url"]
+            .as_str()
+            .is_some_and(|s| s.contains('$'))
+        {
+            input.url.clear();
+        }
+        if self.template["render_mode"]
+            .as_str()
+            .is_some_and(|s| s.contains('$'))
+        {
+            input.render_mode.clear();
+        }
+        input.normalize(false)?;
+        Ok(())
+    }
+
+    pub(super) fn check_target(&self, db: &sql::Connection, persist: bool) -> Result<()> {
+        let plan = crate::input::Plan {
+            body: Default::default(),
+            names: vec![],
+            queued: self.template["async"].as_bool().unwrap_or(false),
+            idempotency: None,
+        };
+        dispatch::resolve(db, self.channel_id, &plan, persist)?;
         Ok(())
     }
 
     pub fn transform(&self, doc: &Value) -> Result<Input> {
         let mut vars = Vars::new();
         let mut total = 0;
-        for (key, path) in &self.fields {
-            let value = extract(doc, path)?;
+        let mut wildcard_budget = 1_000_000;
+        for (key, field) in &self.fields {
+            let value = field.extract(doc, &mut wildcard_budget)?;
             total += value.len();
             if total > 131072 {
                 return Err(invalid("提取结果过大"));
@@ -183,10 +158,20 @@ impl Hook {
 }
 
 impl Db {
+    pub async fn check_hook(&self, hook: Hook) -> Result<()> {
+        self.run(move |db| hook.check_target(db, settings::read_settings(db)?.persist))
+            .await
+    }
+
     pub async fn hooks(&self) -> Result<Vec<Entry>> {
         self.run(|db| {
             let mut stmt = db.prepare("SELECT * FROM hooks ORDER BY id DESC")?;
-            Ok(stmt.query_map([], read)?.collect::<sql::Result<_>>()?)
+            let mut entries = stmt.query_map([], read)?.collect::<sql::Result<Vec<_>>>()?;
+            let persist = settings::read_settings(db)?.persist;
+            for entry in &mut entries {
+                entry.unavailable_reason = entry.hook.check_target(db, persist).err().map(|e| e.1);
+            }
+            Ok(entries)
         })
         .await
     }
@@ -199,7 +184,11 @@ impl Db {
         hook.name = hook.name.trim().to_owned();
         hook.validate()?;
         self.run(move |db| {
-            by_id(db, hook.channel_id)?;
+            if hook.enabled {
+                hook.check_target(db, settings::read_settings(db)?.persist)?;
+            } else if let Some(channel) = hook.channel_id {
+                by_id(db, channel)?;
+            }
             let fields =
                 serde_json::to_string(&hook.fields).map_err(|_| invalid("字段格式错误"))?;
             let template = hook.template.to_string();
@@ -213,7 +202,7 @@ impl Db {
             }
             if let Some(id) = id {
                 let n = db.execute(
-                    "UPDATE hooks SET name=?,channel_id=?,enabled=?,fields=?,template=? WHERE id=?",
+                    "UPDATE hooks SET name=?,channel_id=?,enabled=?,fields=?,template=?,revision=revision+1 WHERE id=?",
                     params![
                         hook.name,
                         hook.channel_id,

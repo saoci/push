@@ -4,7 +4,7 @@ WORKDIR /build/frontend
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
-RUN npm run build
+RUN npm test && npm run build
 
 FROM rust:1.100.1-alpine AS source
 RUN apk add --no-cache build-base

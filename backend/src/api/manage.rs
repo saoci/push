@@ -21,7 +21,7 @@ pub async fn settings(State(app): State<Shared>) -> Result<Json<Settings>> {
 
 pub async fn configure(
     State(app): State<Shared>,
-    Json(cfg): Json<Settings>,
+    Json(cfg): Json<Settings<Option<u32>>>,
 ) -> Result<Json<Settings>> {
     let cfg = app.db.configure(cfg).await?;
     app.runtime
@@ -94,4 +94,59 @@ pub async fn revoke_push_token(State(app): State<Shared>) -> Result<StatusCode> 
         .await?;
     app.runtime.changed();
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyInput {
+    name: String,
+}
+
+pub async fn copy_channel(
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    Json(input): Json<CopyInput>,
+) -> Result<(StatusCode, Json<serde_json::Value>)> {
+    let (copy, key) = app.db.copy_channel(id, input.name, app.local_hooks).await?;
+    app.runtime.changed();
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "id":copy.id, "name":copy.name, "connection_key":key
+        })),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToggleInput {
+    ids: Vec<i64>,
+    enabled: bool,
+}
+
+pub async fn set_channels_enabled(
+    State(app): State<Shared>,
+    Json(input): Json<ToggleInput>,
+) -> Result<Json<serde_json::Value>> {
+    let changed = app
+        .db
+        .set_channels_enabled(input.ids, input.enabled, app.local_hooks)
+        .await?;
+    // Close sockets only after the whole transaction committed.
+    if !input.enabled {
+        for &id in &changed {
+            app.runtime.clients.disable(id);
+        }
+    }
+    if !changed.is_empty() {
+        app.runtime.changed();
+    }
+    Ok(Json(serde_json::json!({"changed":changed})))
+}
+
+pub async fn connections(
+    State(app): State<Shared>,
+) -> Result<Json<Vec<crate::delivery::socket::Connection>>> {
+    let ids = app.db.websocket_ids().await?;
+    Ok(Json(app.runtime.clients.connections(ids)))
 }

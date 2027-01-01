@@ -34,20 +34,30 @@ export interface Config {
   region: string
   client: string
   template: Record<string, unknown> | null
+  receipt: { path: string; equals: boolean | string | number; error_path: string } | null
+  http: {
+    method: "POST" | "PUT" | "PATCH"
+    timeout_seconds: number
+    auth?: { kind: "none" | "basic" | "bearer" }
+    headers?: { name: string }[]
+  } | null
 }
 export interface Settings {
   persist: boolean
   share: boolean
+  share_hours: number
   base_url: string
   retention_days: number
+  idempotency_hours: number
   rpm: number
 }
 export interface Hook {
   id: number
   name: string
   enabled: boolean
-  channel_id: number
-  fields: Record<string, string>
+  channel_id: number | null
+  unavailable_reason: string | null
+  fields: Record<string, string | { path: string; optional?: boolean; literal?: boolean; default?: string; join?: string }>
   template: Record<string, unknown>
   created_at: number
 }
@@ -83,10 +93,23 @@ export interface Message extends Content {
   error: string | null
   failure_kind: "rejected" | "unknown" | "partial" | null
   retry_uuid: string | null
+  retry_of: string | null
+  completed_at: number | null
+  duration_ms: number | null
+  diagnostic: { code: string | null; hint: string; retry_recommended: boolean } | null
+  share_expires_at: number | null
 }
 export interface History {
   total: number
   items: Message[]
+  batches?: Record<string, Counts & { removed: number }>
+}
+export interface Batch {
+  uuid: string
+  items: Message[]
+  retryable_ids: number[]
+  removed: number
+  removed_failed: number
 }
 export interface Counts {
   total: number
@@ -94,6 +117,9 @@ export interface Counts {
   failed: number
 }
 export interface Report {
+  replayed: boolean
+  persisted: boolean
+  queryable: boolean
   success: boolean
   uuid: string
   results: Message[]
@@ -132,19 +158,32 @@ export function reason(error: unknown) {
   return error instanceof Error ? error.message : "请求失败，请稍后重试"
 }
 
-export async function api<T>(path: string, method = "GET", data?: unknown, token?: string): Promise<T> {
+export class UnconfirmedRequest extends Error {}
+
+interface RequestOptions {
+  token?: string
+  idempotencyKey?: string
+}
+
+export async function api<T>(
+  path: string,
+  method = "GET",
+  data?: unknown,
+  { token, idempotencyKey }: RequestOptions = {},
+): Promise<T> {
   const headers = new Headers({ "X-Push-Client": "web" })
   if (data !== undefined) headers.set("Content-Type", "application/json")
   if (token) headers.set("Authorization", "Bearer " + token)
+  if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey)
   const response = await fetch("/api/" + path, {
     method,
     headers,
     body: JSON.stringify(data),
     cache: "no-store",
   }).catch(() => {
-    throw new Error("无法连接到 Push，请检查服务状态")
+    throw new UnconfirmedRequest("无法连接到 Push，请检查服务状态")
   })
-  if (response.status === 204) return undefined as T
+  if (response.status === 204 && path !== "send") return undefined as T
   if (response.status === 401 && path !== "session") window.dispatchEvent(new Event("session-ended"))
   const json = await response.json().catch(() => null)
   if (
@@ -153,8 +192,11 @@ export async function api<T>(path: string, method = "GET", data?: unknown, token
     Array.isArray(json?.results)
   )
     return json
+  if (path === "send" && response.ok && !Array.isArray(json?.results))
+    throw new UnconfirmedRequest("未收到有效的投递结果")
   if (!response.ok || !json) {
-    throw new Error(
+    const Failure = response.status >= 500 || response.status === 408 ? UnconfirmedRequest : Error
+    throw new Failure(
       json?.message ||
         (response.status === 413 ? "消息超出长度限制" : "请求失败，HTTP " + response.status),
     )

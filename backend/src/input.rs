@@ -44,10 +44,13 @@ impl Body {
     }
 }
 
+#[derive(Serialize)]
 pub struct Plan {
     pub names: Vec<String>,
     pub body: Body,
     pub queued: bool,
+    #[serde(skip)]
+    pub idempotency: Option<String>,
 }
 
 impl Input {
@@ -69,8 +72,8 @@ impl Input {
                 return Err(invalid("通道名称不能为空"));
             }
         }
-        names.sort();
-        names.dedup();
+        let mut seen = std::collections::HashSet::new();
+        names.retain(|name| seen.insert(name.clone()));
         let title = self.title.trim().to_owned();
         let mut desc = if self.description.is_empty() {
             self.short
@@ -120,6 +123,7 @@ impl Input {
         Ok(Plan {
             names,
             queued: self.asynchronous,
+            idempotency: None,
             body: Body {
                 title,
                 content: if has_body { content } else { desc.clone() },

@@ -49,7 +49,7 @@ pub async fn send(ch: &Channel, m: &Message) -> Delivery<()> {
         .ok_or_else(super::Failure::unconfirmed)?
         != 0
     {
-        return Err("腾讯云告警接口拒绝了请求，请检查策略和服务可用性".into());
+        return Err(super::diagnostics::rejection(&ch.kind, &reply));
     }
     Ok(())
 }
