@@ -21,11 +21,11 @@ import { SecretField } from "./components/Secrets"
 import { Alert, notify, statusLabels, toasts } from "./components/Common"
 import { Brand, SiteProvider } from "./components/Brand"
 import { ThemePicker } from "./components/ThemePicker"
-import { Composer } from "./components/Composer"
 import { Trend } from "./components/Trend"
 import { useLive } from "./hooks/useLive"
 import "./styles.css"
 
+const Composer = lazy(() => import("./components/Composer").then(({ Composer }) => ({ default: Composer })))
 const Monitors = lazy(() => import("./pages/Monitors"))
 const Dns = lazy(() => import("./pages/Dns"))
 const PublicStatus = lazy(() => import("./pages/PublicStatus"))
@@ -75,7 +75,8 @@ function Console({
   const preferences = useRemote<Preferences>("settings", revision)
   const persist = preferences.data?.persist ?? true
   const usable = persist ? channels : channels.filter((c) => !needsInbox(c, channels))
-  const [draft, compose] = useState<Draft | null>(null)
+  // Defer loading until first use; null keeps the dialog mounted while it closes.
+  const [draft, compose] = useState<Draft | null>()
   const [report, setReport] = useState<Report | null>(null)
   const [logoutError, setLogoutError] = useState("")
   const [exiting, setExiting] = useState(false)
@@ -236,17 +237,21 @@ function Console({
           )}
         </Suspense>
       </main>
-      <Composer
-        draft={draft}
-        channels={usable}
-        persist={persist}
-        onClose={() => compose(null)}
-        onSent={(r, fromTemplate) => {
-          show(r, fromTemplate)
-          refresh()
-          window.scrollTo(0, 0)
-        }}
-      />
+      {draft !== undefined && (
+        <Suspense fallback={null}>
+          <Composer
+            draft={draft}
+            channels={usable}
+            persist={persist}
+            onClose={() => compose(null)}
+            onSent={(r, fromTemplate) => {
+              show(r, fromTemplate)
+              refresh()
+              window.scrollTo(0, 0)
+            }}
+          />
+        </Suspense>
+      )}
     </>
   )
 }
