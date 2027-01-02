@@ -23,6 +23,7 @@ export default function MonitorChart({ checks }: { checks: MonitorDetail["checks
   const longer = checks.at(-1)!.at - checks[0].at >= 86400
   return (
     <TimeseriesChart
+      key={theme}
       echarts={echarts}
       data={[{ name: "检测耗时", color: ChartPalette.categorical(0, dark), data: points }]}
       isDarkMode={dark}

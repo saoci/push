@@ -29,12 +29,16 @@ afterEach(async () => {
 
 test("外观菜单提供三种选择并持久化，跟随系统时响应系统切换", async () => {
   const { ThemePicker } = await import("../src/components/ThemePicker")
-  const { getThemePreference, resolvedTheme } = await theme()
+  const { getThemePreference, resolvedTheme, useTheme } = await theme()
+  function ThemeProbe() {
+    return <output>{useTheme().theme}</output>
+  }
   if (!animations) Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] })
   container = document.createElement("div")
   document.body.append(container)
   root = createRoot(container)
-  await act(() => root.render(<ThemePicker />))
+  await act(() => root.render(<><ThemePicker /><ThemeProbe /></>))
+  const output = container.querySelector("output")!
   expect(getThemePreference()).toBe("system")
   expect(resolvedTheme()).toBe("light")
   expect(document.documentElement.dataset.mode).toBe("light")
@@ -60,8 +64,13 @@ test("外观菜单提供三种选择并持久化，跟随系统时响应系统�
   dark = true
   await act(() => listeners.forEach((listener) => listener()))
   expect(document.documentElement.dataset.mode).toBe("dark")
-  await choose("浅色")
+  expect(output.textContent).toBe("dark")
   dark = false
   await act(() => listeners.forEach((listener) => listener()))
+  expect(output.textContent).toBe("light")
+  await choose("浅色")
+  dark = true
+  await act(() => listeners.forEach((listener) => listener()))
+  expect(output.textContent).toBe("light")
   expect(document.documentElement.dataset.mode).toBe("light")
 })

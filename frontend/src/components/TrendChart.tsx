@@ -48,6 +48,7 @@ export default function TrendChart({ series }: { series: TimeseriesData[] }) {
       }}
     >
       <TimeseriesChart
+        key={theme}
         isDarkMode={theme === "dark"}
         echarts={echarts}
         data={series}

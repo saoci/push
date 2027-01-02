@@ -33,7 +33,11 @@ function notify() {
 
 export function setTheme(value: ThemePreference) {
   preference = value
-  try { localStorage.setItem(storageKey, value) } catch { /* The current render still follows the selected appearance. */ }
+  try {
+    localStorage.setItem(storageKey, value)
+  } catch {
+    // Keep the in-memory selection when storage is unavailable.
+  }
   notify()
 }
 
@@ -46,7 +50,9 @@ export function getThemePreference() {
   return preference
 }
 
-media?.addEventListener?.("change", () => { if (preference === "system") notify() })
+media?.addEventListener?.("change", () => {
+  if (preference === "system") notify()
+})
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key !== storageKey && event.key !== null) return
@@ -58,5 +64,6 @@ apply()
 
 export function useTheme() {
   const value = useSyncExternalStore(subscribeTheme, getThemePreference, getThemePreference)
-  return { preference: value, theme: resolvedTheme(value), setTheme }
+  const theme = useSyncExternalStore(subscribeTheme, resolvedTheme, resolvedTheme)
+  return { preference: value, theme, setTheme }
 }
