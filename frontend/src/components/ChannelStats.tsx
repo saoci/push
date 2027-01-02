@@ -1,7 +1,7 @@
 import { Empty, Table, Tooltip } from "@cloudflare/kumo"
 import { useRemote, type Counts, type Kind, type Message } from "../api"
 import { Alert, ChannelName, statusLabels } from "./Common"
-import { RowLoading } from "./Loading"
+import { Line } from "./Loading"
 
 interface Breakdown {
   channels: (Counts & {
@@ -14,6 +14,7 @@ interface Breakdown {
   failures: { failure_kind: NonNullable<Message["failure_kind"]>; error: string; count: number }[]
 }
 
+const headings = ["通道", "总量", "成功率", "失败率", "平均耗时"]
 const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 })
 
 export function ChannelStats({ dates, revision }: { dates: Date[]; revision: number }) {
@@ -24,28 +25,38 @@ export function ChannelStats({ dates, revision }: { dates: Date[]; revision: num
     revision,
   )
   if (error) return <Alert text={error} />
-  if (!data && loading) return <RowLoading label="正在统计各通道投递结果" />
-  if (!data?.channels.length) return <Empty size="sm" title="此时间范围内暂无投递记录" />
+  const pending = loading && !data
+  if (!pending && !data?.channels.length) return <Empty className="panel-empty" size="sm" title="此时间范围内暂无投递记录" />
   return (
-    <div className="channel-stats">
+    <div className="channel-stats" aria-busy={pending}>
+      {pending && <span role="status" aria-label="正在统计各通道投递结果" />}
       <p className="muted">
         成功率和失败率只统计已完成的投递。耗时从实际开始投递算起，排队时间及没有耗时的旧记录不计入平均值。
       </p>
       <Table className="stats-table" layout="fixed">
         <Table.Header>
           <Table.Row>
-            {["通道", "总量", "成功率", "失败率", "平均耗时"].map((label) => (
+            {headings.map((label) => (
               <Table.Head key={label}>{label}</Table.Head>
             ))}
           </Table.Row>
         </Table.Header>
-        <Table.Body>
-          {data.channels.map((ch) => {
+        <Table.Body aria-hidden={pending || undefined}>
+          {pending ? [92, 72, 84].map((width) => (
+            <Table.Row key={width}>
+              {headings.map((label, i) => (
+                <Table.Cell key={label}>
+                  {i > 0 && <span className="stats-label">{label} </span>}
+                  <Line width={i === 0 ? width : 40} />
+                </Table.Cell>
+              ))}
+            </Table.Row>
+          )) : data?.channels.map((ch) => {
             const done = ch.success + ch.failed
             const rate = (n: number) => done > 0 ? percent.format(n / done) : "—"
             return (
               <Table.Row key={ch.channel_id}>
-                <Table.Cell><ChannelName kind={ch.kind} name={ch.channel} /></Table.Cell>
+                <Table.Cell><ChannelName kind={ch.kind} name={ch.channel} showLogo={false} /></Table.Cell>
                 <Table.Cell><span className="stats-label">总量 </span>{ch.total}</Table.Cell>
                 <Table.Cell>
                   <span className="stats-label">成功率 </span>
@@ -70,7 +81,7 @@ export function ChannelStats({ dates, revision }: { dates: Date[]; revision: num
           })}
         </Table.Body>
       </Table>
-      {data.failures.length > 0 && (
+      {data && data.failures.length > 0 && (
         <>
           <h2>常见失败原因</h2>
           <ol>

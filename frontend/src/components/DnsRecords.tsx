@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from "react"
-import { Button, Checkbox, Combobox, DropdownMenu as Menu, Empty, Select, Table } from "@cloudflare/kumo"
+import { Button, Checkbox, Combobox, DropdownMenu as Menu, Empty, Link, Select, Table } from "@cloudflare/kumo"
 import { ArrowsClockwise, Copy, Pause, Play, Plus, Trash } from "@phosphor-icons/react"
 import { useRemote } from "../api"
+import { useDialogState } from "../hooks/useDialogState"
 import {
   changeLimit, matches, resultLabels, type DnsDomain, type DnsRecord, type DnsRecordPage, type DnsResult,
 } from "../dns"
 import { Alert, notify, timestamp } from "./Common"
-import { More, Pager, Search, slicePage } from "./DnsControls"
+import { More, onRowClick, Pager, slicePage } from "./DnsControls"
 import { DnsRecordForm, type EditRecords } from "./DnsRecordForm"
-import { RowLoading } from "./Loading"
+import { ListPanel, ListSearch } from "./ListControls"
+import { TableHeader } from "./TableHeader"
+import { TableLoading } from "./TableLoading"
 import { TextAction } from "./TextAction"
 
 interface Props {
@@ -20,7 +23,6 @@ interface Props {
   reload: () => void
   addAccount: () => void
   hasAccounts: boolean
-  manageAccounts?: () => void
 }
 
 function ZonePicker({ zones, selected, select }: Pick<Props, "zones" | "selected" | "select">) {
@@ -50,22 +52,24 @@ function ZonePicker({ zones, selected, select }: Pick<Props, "zones" | "selected
 export function DnsRecords(props: Props) {
   const zone = props.zones.find((z) => z.id === props.selected)
   if (!zone) return (
-    <>
+    <ListPanel toolbar={
       <div className="dns-toolbar">
         {!!props.zones.length && <ZonePicker {...props} />}
         {props.hasAccounts && !props.zones.length && (
-          <Button onClick={props.manageAccounts}>管理服务商账号</Button>
+          <Link href="#dns/accounts" variant="current">管理服务商账号</Link>
         )}
         {!props.hasAccounts && (
-          <Button variant="primary" icon={Plus} onClick={props.addAccount} disabled={props.blocked}>添加账号</Button>
+          <Button icon={Plus} onClick={props.addAccount} disabled={props.blocked}>添加账号</Button>
         )}
       </div>
+    }>
       <Empty
+        className="panel-empty"
         size="sm" title={props.zones.length ? "请选择要管理的域名" : "暂无域名"}
         description={props.zones.length ? "可以按账号或域名搜索。" : props.hasAccounts
           ? "请在服务商账号中调整导入范围，或同步已有域名。" : "添加服务商账号并同步域名后，就可以管理解析记录。"}
       />
-    </>
+    </ListPanel>
   )
   return <RecordList key={[zone.id, zone.account.revision, zone.name].join("/")} {...props} zone={zone} />
 }
@@ -106,7 +110,7 @@ function RecordList(props: Props & { zone: DnsDomain }) {
   const [type, choose] = useState("all")
   const [current, turn] = useState(1)
   const [selection, setSelection] = useState<{ version: string; ids: Set<string> }>()
-  const [editor, edit] = useState<EditRecords>()
+  const [editor, edit, visibility] = useDialogState<EditRecords>()
   const [problem, report] = useState("")
   const readOnly = provider.types.length === 0
   const disabled = blocked || loading || !!error || !data?.version || data.stale || !!data.error || readOnly
@@ -168,118 +172,116 @@ function RecordList(props: Props & { zone: DnsDomain }) {
 
   return (
     <>
-      <div className="dns-toolbar dns-record-header">
-        <ZonePicker {...props} />
-        <span className="muted">{provider.name}{data && " · " + records.length + " 条记录"}</span>
-        <span className="dns-spacer" />
-        <Button icon={ArrowsClockwise} loading={loading} onClick={() => {
-          setSelection(undefined)
-          update((n) => n + 1)
-        }}>刷新解析</Button>
-        <Button variant="primary" icon={Plus} disabled={disabled} onClick={() => open("create", [])}>添加记录</Button>
-      </div>
-      <div className="dns-toolbar dns-record-filter">
-        <Search label="搜索主机记录或记录值" value={search} change={(s) => { find(s); reset() }} />
-        <Select<string>
-          aria-label="筛选记录类型" value={type}
-          items={[{ value: "all", label: "全部类型" }, ...types]}
-          onValueChange={(v) => { if (v) choose(v); reset() }}
-        />
-        <span className="dns-spacer" />
-        {data && !data.stale && <span className="muted">上次读取 {timestamp(data.synced_at)}</span>}
-      </div>
-      <Alert text={problem} />
-      <Alert text={error || data?.error || ""} />
-      {data && !data.stale && readOnly && <p className="muted" role="status">{provider.note}</p>}
-      {data && (data.stale || error || data.error) && (
-        <p className="muted" role="status">正在查看 {timestamp(data.synced_at)} 的快照。刷新成功后才能修改记录。</p>
-      )}
-      {loading && !data && <RowLoading label="正在读取解析记录" />}
-      {picked.length > 0 && (
-        <div className="inline-item wrap-items">
-          <span>已选 {picked.length} / {changeLimit} 条</span>
-          <Button size="sm" disabled={disabled || !replaceable} onClick={() => open("replace", picked)}>批量修改 IP</Button>
-          <Button size="sm" disabled={disabled} onClick={() => open("delete", picked)}>批量删除</Button>
-          <TextAction onClick={() => setSelection(undefined)}>取消选择</TextAction>
-          {!replaceable && <span className="muted">批量修改 IP 需选择同一类型的 A 或 AAAA 记录。</span>}
+      <ListPanel toolbar={
+        <div className="dns-record-tools">
+          <div className="dns-toolbar dns-record-header">
+            <ZonePicker {...props} />
+            <span className="muted">{provider.name}{data && " · " + records.length + " 条记录"}</span>
+            <span className="dns-spacer" />
+            <Button icon={ArrowsClockwise} loading={loading} onClick={() => {
+              setSelection(undefined)
+              update((n) => n + 1)
+            }}>刷新解析</Button>
+            <Button icon={Plus} disabled={disabled} onClick={() => open("create", [])}>添加记录</Button>
+          </div>
+          <div className="dns-toolbar dns-record-filter">
+            <ListSearch label="搜索主机记录或记录值" value={search} change={(s) => { find(s); reset() }} />
+            <Select<string>
+              aria-label="筛选记录类型" value={type}
+              items={[{ value: "all", label: "全部类型" }, ...types]}
+              onValueChange={(v) => { if (v) choose(v); reset() }}
+            />
+            <span className="dns-spacer" />
+            {data && !data.stale && <span className="muted">上次读取 {timestamp(data.synced_at)}</span>}
+          </div>
         </div>
-      )}
-      {data && (!rows.length ? (
-        <Empty size="sm" title={records.length ? "没有匹配的解析记录" : "暂无解析记录"} />
-      ) : (
-        <Table className="dns-table dns-records">
-          <Table.Header>
-            <Table.Row>
-              <Table.Head>
-                <Checkbox
-                  aria-label="选择本页可编辑记录" disabled={disabled || !selectable.length}
-                  checked={!!pageCount && pageCount === selectable.length}
-                  indeterminate={pageCount > 0 && pageCount < selectable.length}
-                  onCheckedChange={(v) => check(selectable, v)}
-                />
-              </Table.Head>
-              <Table.Head>主机记录</Table.Head>
-              <Table.Head>类型</Table.Head>
-              <Table.Head>记录值</Table.Head>
-              <Table.Head>TTL</Table.Head>
-              {provider.proxy && <Table.Head>代理</Table.Head>}
-              {showStatus && <Table.Head>状态</Table.Head>}
-              <Table.Head>操作</Table.Head>
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {rows.map((r) => (
-              <Table.Row key={r.id}>
-                <Table.Cell>
-                  <Checkbox
-                    aria-label={"选择 " + r.name + " " + r.type + " 记录"} checked={selected.has(r.id)}
-                    disabled={disabled || !writable(r)}
-                    onCheckedChange={(v) => check([r], v)}
-                  />
-                </Table.Cell>
-                <Table.Cell>
-                  {r.name}
-                  {(r.line || lines.size > 0) && <p className="muted">{lines.get(r.line) ?? r.line}</p>}
-                </Table.Cell>
-                <Table.Cell>{r.type}</Table.Cell>
-                <Table.Cell>
-                  <RecordValue record={r} />
-                  {r.priority != null && <p className="muted">优先级 {r.priority}</p>}
-                  {r.weight != null && <p className="muted">权重 {r.weight}</p>}
-                  {r.remark && <p className="muted">{r.remark}</p>}
-                </Table.Cell>
-                <Table.Cell><span className="dns-small">TTL </span>{r.ttl || "自动"}</Table.Cell>
-                {provider.proxy && (
-                  <Table.Cell>{r.proxied ? "已代理" : ["A", "AAAA", "CNAME"].includes(r.type) ? "仅 DNS" : "—"}</Table.Cell>
-                )}
-                {showStatus && <Table.Cell>{r.enabled ? "已启用" : "已停用"}</Table.Cell>}
-                <Table.Cell>
-                  {!writable(r) ? <span className="muted">只读</span> : (
-                    <div className="dns-actions">
-                      <TextAction aria-label={`编辑 ${r.name} ${r.type} 记录`} disabled={disabled} onClick={() => open("update", [r])}>
-                        编辑
-                      </TextAction>
-                      <More label={r.name + " " + r.type + " 记录的更多操作"} disabled={disabled}>
-                        <Menu.Item icon={Copy} onClick={() => open("copy", [r])}>复制为新记录</Menu.Item>
-                        {provider.status && (
-                          <Menu.Item icon={r.enabled ? Pause : Play} onClick={() => open("toggle", [r])}>
-                            {r.enabled ? "停用记录" : "启用记录"}
-                          </Menu.Item>
-                        )}
-                        <Menu.Separator />
-                        <Menu.Item icon={Trash} variant="danger" onClick={() => open("delete", [r])}>删除记录</Menu.Item>
-                      </More>
-                    </div>
+      }>
+        <Alert text={problem} />
+        <Alert text={error || data?.error || ""} />
+        {data && !data.stale && readOnly && <p className="muted" role="status">{provider.note}</p>}
+        {data && (data.stale || error || data.error) && (
+          <p className="muted" role="status">正在查看 {timestamp(data.synced_at)} 的快照。刷新成功后才能修改记录。</p>
+        )}
+        {loading && !data && <TableLoading kind="records" proxy={provider.proxy} showStatus={showStatus} label="正在读取解析记录" />}
+        {picked.length > 0 && (
+          <div className="dns-options-row inline-item wrap-items">
+            <span>已选 {picked.length} / {changeLimit} 条</span>
+            <Button size="sm" disabled={disabled || !replaceable} onClick={() => open("replace", picked)}>批量修改 IP</Button>
+            <Button size="sm" disabled={disabled} onClick={() => open("delete", picked)}>批量删除</Button>
+            <TextAction onClick={() => setSelection(undefined)}>取消选择</TextAction>
+            {!replaceable && <span className="muted">批量修改 IP 需选择同一类型的 A 或 AAAA 记录。</span>}
+          </div>
+        )}
+        {data && (!rows.length ? (
+          <Empty className="panel-empty" size="sm" title={records.length ? "没有匹配的解析记录" : "暂无解析记录"} />
+        ) : (
+          <Table className="dns-table dns-records" layout="fixed">
+            <TableHeader kind="records" proxy={provider.proxy} showStatus={showStatus} selection={
+              <Checkbox
+                aria-label="选择本页可编辑记录" disabled={disabled || !selectable.length}
+                checked={!!pageCount && pageCount === selectable.length}
+                indeterminate={pageCount > 0 && pageCount < selectable.length}
+                onCheckedChange={(v) => check(selectable, v)}
+              />
+            } />
+            <Table.Body>
+              {rows.map((r) => (
+                <Table.Row
+                  key={r.id} className={disabled || !writable(r) ? undefined : "dns-clickable"}
+                  onClick={disabled || !writable(r) ? undefined : onRowClick(() => open("update", [r]))}
+                >
+                  <Table.Cell data-row-control>
+                    <Checkbox
+                      aria-label={"选择 " + r.name + " " + r.type + " 记录"} checked={selected.has(r.id)}
+                      disabled={disabled || !writable(r)}
+                      onCheckedChange={(v) => check([r], v)}
+                    />
+                  </Table.Cell>
+                  <Table.Cell>
+                    {r.name}
+                    {(r.line || lines.size > 0) && <p className="muted">{lines.get(r.line) ?? r.line}</p>}
+                  </Table.Cell>
+                  <Table.Cell>{r.type}</Table.Cell>
+                  <Table.Cell>
+                    <RecordValue record={r} />
+                    {r.priority != null && <p className="muted">优先级 {r.priority}</p>}
+                    {r.weight != null && <p className="muted">权重 {r.weight}</p>}
+                    {r.remark && <p className="muted">{r.remark}</p>}
+                  </Table.Cell>
+                  <Table.Cell><span className="dns-small">TTL </span>{r.ttl || "自动"}</Table.Cell>
+                  {provider.proxy && (
+                    <Table.Cell>{r.proxied ? "已代理" : ["A", "AAAA", "CNAME"].includes(r.type) ? "仅 DNS" : "—"}</Table.Cell>
                   )}
-                </Table.Cell>
-              </Table.Row>
-            ))}
-          </Table.Body>
-        </Table>
-      ))}
-      <Pager page={page} total={visible.length} select={turn} unit="条解析记录" />
+                  {showStatus && <Table.Cell>{r.enabled ? "已启用" : "已停用"}</Table.Cell>}
+                  <Table.Cell data-row-control>
+                    {!writable(r) ? <span className="muted">只读</span> : (
+                      <div className="dns-actions">
+                        <TextAction aria-label={`编辑 ${r.name} ${r.type} 记录`} disabled={disabled} onClick={() => open("update", [r])}>
+                          编辑
+                        </TextAction>
+                        <More label={r.name + " " + r.type + " 记录的更多操作"} disabled={disabled}>
+                          <Menu.Item icon={Copy} onClick={() => open("copy", [r])}>复制为新记录</Menu.Item>
+                          {provider.status && (
+                            <Menu.Item icon={r.enabled ? Pause : Play} onClick={() => open("toggle", [r])}>
+                              {r.enabled ? "停用记录" : "启用记录"}
+                            </Menu.Item>
+                          )}
+                          <Menu.Separator />
+                          <Menu.Item icon={Trash} variant="danger" onClick={() => open("delete", [r])}>删除记录</Menu.Item>
+                        </More>
+                      </div>
+                    )}
+                  </Table.Cell>
+                </Table.Row>
+              ))}
+            </Table.Body>
+          </Table>
+        ))}
+        <Pager page={page} total={visible.length} select={turn} unit="条解析记录" />
+      </ListPanel>
       {editor && !mismatch && (
         <DnsRecordForm
+          visibility={visibility}
           zone={{ ...zone, provider }} edit={editor} blocked={disabled || data?.version !== editor.snapshot.version}
           close={() => edit(undefined)} done={done} reload={reload}
         />

@@ -8,14 +8,14 @@ const choices: { value: ThemePreference; label: string }[] = [
   { value: "dark", label: "深色" },
 ]
 
-export function ThemePicker() {
+export function ThemePicker({ disabled = false }: { disabled?: boolean }) {
   const { preference, theme, setTheme } = useTheme()
   const Icon = preference === "system" ? Desktop : theme === "dark" ? Moon : Sun
   const label = choices.find((choice) => choice.value === preference)?.label ?? "跟随系统"
   return (
     <div className="theme-picker">
       <Menu>
-        <Menu.Trigger render={<Button variant="ghost" shape="square" aria-label={"外观：" + label} />}>
+        <Menu.Trigger disabled={disabled} render={<Button variant="ghost" shape="square" aria-label={"外观：" + label} />}>
           <Icon size={18} aria-hidden />
         </Menu.Trigger>
         <Menu.Content align="end">

@@ -63,4 +63,5 @@ export interface PublicMonitor {
 
 export const statusLabel = { up: "正常", down: "故障", paused: "已暂停", maintenance: "维护中", unknown: "待检测" }
 export const kindLabel = { http: "HTTP / HTTPS", tcp: "TCP 端口", heartbeat: "心跳监控" }
-export const uptime = ([successes, total]: Counts) => total ? (100 * successes / total).toFixed(2) + "%" : "—"
+export const uptimePercent = ([successes, total]: Counts) => total ? 100 * successes / total : NaN
+export const uptime = (counts: Counts) => counts[1] ? uptimePercent(counts).toFixed(2) + "%" : "—"

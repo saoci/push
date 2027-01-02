@@ -1,13 +1,16 @@
 import { useState } from "react"
-import { Button, Switch, Input, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
+import { Button, Switch, Input, LayerDialog as Dialog } from "@cloudflare/kumo"
 import { api, reason, useRemote, type Channel, type Settings as Preferences } from "../api"
 import { Alert, notify } from "../components/Common"
 import { GithubSettings } from "../components/GithubSettings"
-import { PanelLoading } from "../components/Loading"
+import { SectionPanel } from "../components/ListControls"
+import { pushTokenDescription } from "../components/PageControls"
+import { PageLoading } from "../components/PageLoading"
 import { OneTimeKey } from "../components/Secrets"
 import { ShareLifetime } from "../components/Sharing"
 import { TokenManager } from "../components/TokenManager"
 import { Backup } from "../components/Backup"
+import { StorageLimits, shareNotice } from "../components/SettingsPanels"
 import { SiteSettings } from "../components/SiteSettings"
 
 interface Props {
@@ -26,7 +29,7 @@ export default function Settings({ channels, revision, refresh, preferences, nee
   const [confirm, ask] = useState(false)
   const [pending, prepare] = useState<Preferences>()
   const [hours, setHours] = useState<string>()
-  if (!data) return loading ? <PanelLoading label="正在加载设置" /> : <Alert text={error} />
+  if (!data) return loading ? <PageLoading section="#settings" label="正在加载设置" /> : <Alert text={error} />
   const cfg = { ...data, ...changes }
   function update(v: Partial<Preferences>) {
     change((prev) => ({ ...prev, ...v }))
@@ -70,13 +73,10 @@ export default function Settings({ channels, revision, refresh, preferences, nee
   return (
     <>
       <SiteSettings />
-      <LayerCard className="guide-panel">
-        <PushToken revision={revision} refresh={refresh} />
-      </LayerCard>
+      <PushToken revision={revision} refresh={refresh} />
       <TokenManager channels={channels} />
       <GithubSettings revision={revision} refresh={refresh} />
-      <LayerCard className="guide-panel">
-        <h2>消息与存储</h2>
+      <SectionPanel title="消息与存储">
         <form
           className="fields settings"
           onSubmit={(e) => {
@@ -92,7 +92,7 @@ export default function Settings({ channels, revision, refresh, preferences, nee
           />
           <p className="muted">
             {needsHistory && cfg.persist
-              ? "默认通道使用本地收件箱。要关闭记录保存，请先在「推送通道」设置不含收件箱的默认通道。"
+              ? "默认通道使用本地收件箱。要关闭记录保存，请先在「通知通道」设置不含收件箱的默认通道。"
               : "关闭后保留已有记录，新消息只能同步外发，无法使用本地收件箱、队列、幂等键和状态查询。"}
           </p>
           <Switch
@@ -101,9 +101,7 @@ export default function Settings({ channels, revision, refresh, preferences, nee
             disabled={!cfg.persist}
             onCheckedChange={(v) => update({ share: v, base_url: cfg.base_url || location.origin })}
           />
-          <p className="muted">
-            开启后，新消息会生成持有链接即可访问的详情页。关闭或更改服务地址将撤销此前的全部链接。
-          </p>
+          <p className="muted">{shareNotice}</p>
           {cfg.share && (
             <Input
               label="服务地址"
@@ -125,38 +123,7 @@ export default function Settings({ channels, revision, refresh, preferences, nee
               description="0 表示长期有效。已有链接可在消息详情中单独撤销或重新生成。"
             />
           )}
-          <div className="form-pair">
-            <Input
-              type="number"
-              required
-              name="days"
-              label="记录保留天数"
-              min={0}
-              max={3650}
-              defaultValue={data.retention_days}
-              description="0 为永久保留。按整天清理已完成的消息，不影响排队和投递中的任务。"
-            />
-            <Input
-              type="number"
-              required
-              name="rpm"
-              label="每分钟推送请求上限"
-              min={1}
-              max={60000}
-              defaultValue={data.rpm}
-              description="按来源 IP 和凭证分别限流。使用反向代理时请配置 TRUSTED_PROXIES。"
-            />
-          </div>
-          <Input
-            type="number"
-            required
-            name="idempotency_hours"
-            label="幂等键有效期（小时）"
-            min={1}
-            max={168}
-            defaultValue={data.idempotency_hours}
-            description="可设 1 至 168 小时。开启记录后，同一凭证可使用 Idempotency-Key 防止重复投递。修改仅影响新键。"
-          />
+          <StorageLimits data={data} />
           <Alert text={error || (!confirm ? problem : "")} />
           <div className="inline-item">
             <Button variant="primary" type="submit" loading={busy}>
@@ -164,7 +131,7 @@ export default function Settings({ channels, revision, refresh, preferences, nee
             </Button>
           </div>
         </form>
-      </LayerCard>
+      </SectionPanel>
       <Backup refresh={refresh} />
       <Dialog.Alert open={confirm} onOpenChange={ask} dismissDisabled={busy}>
         <Dialog.Content size="sm" closeLabel="关闭">
@@ -217,11 +184,8 @@ function PushToken({ revision, refresh }: { revision: number; refresh: () => voi
   }
 
   return (
-    <>
-      <h2>全局推送令牌</h2>
-      <p className="muted">
-        在浏览器中生成 PUSH_TOKEN，用于向任意已启用的通道发送消息。令牌只显示一次。
-      </p>
+    <SectionPanel title="全局推送令牌">
+      <p className="muted">{pushTokenDescription}</p>
       <div className="inline-item wrap-items">
         {data?.enabled ? (
           <>
@@ -252,6 +216,6 @@ function PushToken({ revision, refresh }: { revision: number; refresh: () => voi
         </Dialog.Content>
       </Dialog.Alert>
       <OneTimeKey label="全局推送令牌" value={token} close={() => reveal("")} />
-    </>
+    </SectionPanel>
   )
 }

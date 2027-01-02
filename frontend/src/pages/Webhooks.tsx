@@ -1,3 +1,4 @@
+import { AddPageAction } from "../components/PageControls"
 import { useRef, useState } from "react"
 import {
   Badge,
@@ -11,11 +12,11 @@ import {
   Select,
   Textarea,
 } from "@cloudflare/kumo"
-import { ArrowsClockwise, PencilSimple, Plus, Trash, WebhooksLogo } from "@phosphor-icons/react"
+import { ArrowsClockwise, PencilSimple, Trash, WebhooksLogo } from "@phosphor-icons/react"
 import { api, needsInbox, useRemote, reason, type Channel, type Hook, type Content } from "../api"
 import { Disclosure, Alert, ChannelName } from "../components/Common"
 import { MessageBody } from "../components/MessageBody"
-import { PanelLoading } from "../components/Loading"
+import { PageLoading } from "../components/PageLoading"
 import { OneTimeKey } from "../components/Secrets"
 import { hookPresets, sampleFor, type HookPreset } from "./hookPresets"
 
@@ -173,16 +174,14 @@ export default function Webhooks({ channels, persist, revision, refresh }: Props
       (h.name + " " + name(h.channel_id)).toLowerCase().includes(search.trim().toLowerCase()),
     ) ?? []
   const rotate = action?.kind === "rotate"
-  if (!data && loading) return <PanelLoading label="正在加载 Webhook" />
+  if (!data && loading) return <PageLoading section="#webhooks" label="正在加载 Webhook" />
   return (
     <>
+      <AddPageAction section="#webhooks" add={channels.length ? () => start() : undefined} />
       <Alert text={error || (!action && !open ? problem : "")} />
       <LayerCard>
         <LayerCard.Secondary className="panel-head wrap-items">
           <h2>接收外部事件</h2>
-          <Button disabled={!channels.length} icon={Plus} onClick={() => start()}>
-            添加 Webhook
-          </Button>
         </LayerCard.Secondary>
         <LayerCard.Primary className="flush">
           {data && data.length > 0 && (
@@ -198,6 +197,7 @@ export default function Webhooks({ channels, persist, revision, refresh }: Props
           )}
           {items.length === 0 && (
             <Empty
+              className="panel-empty"
               size="sm"
               icon={<WebhooksLogo size={28} />}
               title={search ? "没有匹配的接口" : "暂无 Webhook"}
@@ -245,7 +245,7 @@ export default function Webhooks({ channels, persist, revision, refresh }: Props
         </LayerCard.Primary>
       </LayerCard>
       <p className="muted">
-        接口可跟随默认通道或固定到指定通道或群组。密钥只显示一次。需要向外发送自定义 JSON 时，请在「推送通道」中添加
+        接口可跟随默认通道或固定到指定通道或群组。密钥只显示一次。需要向外发送自定义 JSON 时，请在「通知通道」中添加
         Webhook。
       </p>
       <Dialog.Root open={open} onOpenChange={display} dismissDisabled={busy || testing}>

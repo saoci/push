@@ -13,14 +13,14 @@ type Slot = Arc<tokio::sync::Mutex<Option<(Instant, String)>>>;
 pub struct Tokens(Mutex<HashMap<String, Slot>>);
 
 impl Tokens {
-    fn entry(&self, ch: &Channel) -> Slot {
+    fn entry(&self, ch: &Channel) -> Delivery<Slot> {
         // Channels pointing at the same application share a refresh lock.
         let key = auth::digest(&format!("{}\0{}\0{}", ch.kind, ch.config.app_id, ch.secret));
-        let mut slots = self.0.lock().unwrap();
+        let mut slots = self.0.lock().map_err(|_| "应用凭据缓存不可用")?;
         if slots.len() >= 512 {
             slots.retain(|_, value| Arc::strong_count(value) > 1);
         }
-        slots.entry(key).or_default().clone()
+        Ok(slots.entry(key).or_default().clone())
     }
 }
 
@@ -126,7 +126,7 @@ pub(super) fn request(ch: &Channel, m: &Message, token: &str) -> Delivery<(Url, 
 }
 
 pub async fn send(app: &App, ch: &Channel, m: &Message) -> Delivery<()> {
-    let slot = app.runtime.tokens.entry(ch);
+    let slot = app.runtime.tokens.entry(ch)?;
     for attempt in 0..2 {
         let token = {
             let mut cache = slot.lock().await;

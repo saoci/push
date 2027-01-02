@@ -139,9 +139,10 @@ pub async fn due(tx: &Transaction<'_>) -> Result<Vec<i64>> {
 // Claim just the closest outstanding threshold, even after downtime. The stage,
 // event and outbox entry commit together; renewal clears the stage in save_dates.
 pub async fn enqueue(tx: &Transaction<'_>, at: i64) -> Result<()> {
-    let rows = tx
-        .query(
-            "WITH candidates AS (
+    // These local events are complete on insertion. Freeze each fixed route
+    // once per batch, using the same ordering as dispatch::route_versions.
+    tx.execute(
+        "WITH candidates AS (
            SELECT z.id,z.expires_at,z.expiry_stage,CASE WHEN z.expires_at<=$1::bigint+86400 THEN 1
                 WHEN z.expires_at<=$1+604800 THEN 7 ELSE 30 END AS stage
            FROM dns_zones z JOIN dns_accounts a ON a.id=z.account_id
@@ -150,22 +151,27 @@ pub async fn enqueue(tx: &Transaction<'_>, at: i64) -> Result<()> {
          ), due AS (
            SELECT id,stage FROM candidates WHERE expiry_stage IS NULL OR expiry_stage>stage
            ORDER BY expires_at,id LIMIT 64
+         ), changed AS (
+           UPDATE dns_zones z SET expiry_stage=due.stage FROM due WHERE z.id=due.id
+           RETURNING z.account_id,z.name,z.expires_at
+         ), events AS (
+           INSERT INTO dns_changes(account_id,account,provider,zone,action,status,total,details,record_names,expires_at)
+           SELECT a.id,a.name,a.provider,z.name,'expiry','success',0,'[]','',z.expires_at
+           FROM changed z JOIN dns_accounts a ON a.id=z.account_id
+           RETURNING id,account_id
+         ), targets AS (
+           SELECT e.id,a.channel_id FROM events e JOIN dns_accounts a ON a.id=e.account_id
+         ), routes AS (
+           SELECT t.channel_id,string_agg(c.id::text || ':' || c.revision::text, ',' ORDER BY c.id) AS versions
+           FROM (SELECT DISTINCT channel_id FROM targets WHERE channel_id IS NOT NULL) t
+           JOIN channels c ON c.id=t.channel_id OR c.id IN (
+             SELECT member_id FROM members WHERE owner_id=t.channel_id
+           ) GROUP BY t.channel_id
          )
-         UPDATE dns_zones z SET expiry_stage=due.stage FROM due WHERE z.id=due.id
-         RETURNING z.account_id,z.name,z.expires_at",
-            &[&at],
-        )
-        .await?;
-    for row in rows {
-        let a = account(tx, row.try_get("account_id")?).await?;
-        let expires: i64 = row.try_get("expires_at")?;
-        let id = start(tx, &a, row.try_get("name")?, "expiry", &[], 0).await?;
-        tx.execute(
-            "UPDATE dns_changes SET expires_at=$2 WHERE id=$1",
-            &[&id, &expires],
-        )
-        .await?;
-        finish(tx, id, "success", 0, "").await?;
-    }
+         INSERT INTO dns_notifications(change_id,channel_id,route_versions,status)
+         SELECT t.id,t.channel_id,r.versions,'pending' FROM targets t LEFT JOIN routes r USING(channel_id)",
+        &[&at],
+    )
+    .await?;
     Ok(())
 }

@@ -1,6 +1,6 @@
 # 接入指南
 
-[启动 Gateway](../README.md#启动) 后，在控制台「API 接入」复制当前地址的调用示例。首次启动日志中的 `ADMIN_TOKEN` 只用于登录。在「设置」中生成 `PUSH_TOKEN` 后即可发往任意已启用的通道，建议为每个调用方创建有明确权限和期限的[应用令牌](access.md)。
+[启动 Gateway](../README.md#启动) 后，在控制台「API 接入」复制当前地址的调用示例。从 [数据目录的 admin.token 文件](../README.md#首次登录) 读取的 `ADMIN_TOKEN` 只用于登录。在「设置」中生成 `PUSH_TOKEN` 后即可发往任意已启用的通道，建议为每个调用方创建有明确权限和期限的[应用令牌](access.md)。
 
 [通道管理与 WebSocket](channels.md) · [DNS 管理](dns.md) · [消息模板](templates.md) · [自定义 HTTP](outbound.md) · [平台分段与投递诊断](providers.md) · [配置备份与恢复](backup.md)
 
@@ -162,9 +162,10 @@ curl --fail-with-body -X POST "$base/api/message/$UUID/retry" \
 | `POST /api/monitors/{id}/test` | 按已保存模板发送标记为「测试」的模拟故障通知，返回逐项投递结果，静默时仍可手动测试 |
 | `POST /api/monitors/{id}/rotate` | 重置心跳地址，返回新 `key` |
 | `DELETE /api/monitors/{id}` | 删除监控及所属统计、故障和告警记录，保留已进入推送系统的消息 |
-| `GET /api/monitors/summary` | 返回各确认状态的数量 |
+| `GET /api/monitors/summary` | 返回各确认状态的数量。可选 `?edges=…` 同时返回所有监控的分段统计 `days` |
 | `GET /api/monitors/stream` | SSE 仅推送变更序号，收到后重新读取监控数据 |
 
+- 概览的 `edges` 与推送统计共用浏览器本地日期边界。传入 2 至 32 个逗号分隔的递增 Unix 秒数，相邻边界最多间隔 26 小时。`days` 按顺序返回每个左闭右开区间的 `[成功次数,总次数]`。无检测返回 `[0,0]`，此时可用率为空。使用近 90 天的小时统计，非整点边界在该小时的原始检测仍完整保留时精确到秒，否则向下取整到小时。
 - 列表和详情中的 `config.revision` 是版本字符串。新建时不传，编辑时原样提交到请求体的 `revision` 字段。缺失返回 400。配置、静默截止时间或默认页公开名称发生变化后，旧版提交返回 409。请重新获取并核对最新内容后再编辑。日常检测和其他状态页的调整不会使版本失效。
 - `name` 必填，最多 80 个字符。`public_name` 选填，最多 80 个字符，填写即在默认页公开此别名及该监控的历史统计。留空或关闭「在默认状态页公开」只撤下默认页中的服务。列表和详情的 `status_pages` 返回该监控所在各页的标题、短名称、发布状态和公开别名。
 - `kind` 默认 `http`。HTTP(S) 的 `target` 为完整地址，默认 GET 收到 2xx 响应头即成功，不跟随重定向。TCP 的 `kind` 为 `tcp`，目标示例为 `example.com:443`，建立连接即成功。心跳的 `kind` 为 `heartbeat`，无需目标地址。

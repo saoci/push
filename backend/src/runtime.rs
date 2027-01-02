@@ -122,7 +122,10 @@ impl<K> Default for Limiter<K> {
 
 impl<K: Eq + std::hash::Hash> Limiter<K> {
     pub fn check(&self, key: K, max: u32) -> Result<()> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| crate::internal("请求限流状态不可用"))?;
         let now = Instant::now();
         if state.swept.elapsed().as_secs() >= 60 {
             state

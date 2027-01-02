@@ -2,6 +2,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { useRemote } from "../src/api"
+import MonitorSummary from "../src/components/MonitorSummary"
 import Monitors from "../src/pages/Monitors"
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -83,6 +84,80 @@ test("切换监控和主动刷新立刻开始新请求，旧响应和待刷新�
   await act(async () => replies[0](Response.json({ message: "其他监控" }, { status: 404 })))
   expect(container.textContent).toBe("新配置")
   expect(replies).toHaveLength(3)
+})
+
+test("监控趋势缺测时显示空状态，独立的查看全部链接保留当前状态计数", async () => {
+  const dates = [0, 86400].map((s) => new Date(s * 1000))
+  vi.stubGlobal("fetch", async (path: string) => path === "/api/monitors/summary?edges=0,86400"
+    ? Response.json({ up: 2, down: 1, paused: 0, unknown: 0, maintenance: 0, days: [[0, 0]] })
+    : new Response(null, { status: 503 }))
+  await act(() => root.render(<MonitorSummary revision={0} dates={dates} edges="0,86400" />))
+  expect(container.querySelector(".panel-head h2")?.textContent).toBe("监控趋势")
+  expect(container.querySelector('a[href="#monitors"]')?.textContent).toBe("查看全部")
+  expect(container.querySelector(".metrics")?.textContent).toContain("可用率—")
+  expect(container.textContent).toContain("近 1 天暂无检测记录")
+  const counts = container.querySelector(".monitor-summary")?.textContent
+  expect(counts).toContain("故障 1")
+  expect(counts).toContain("正常 2")
+  expect(counts).not.toContain("已暂停")
+})
+
+test.each(["http", "heartbeat"])("%s 详情加载时沿用列表名称，仅主动检测预留响应时间图", async (kind) => {
+  const monitor = {
+    id: 1, config: { name: "备份", kind, target: "", interval: 60, grace: 0, channel_id: null },
+    state: { status: "up", since: 100, ms: null }, day: [1, 1], days: [],
+  }
+  vi.stubGlobal("scrollTo", vi.fn())
+  vi.stubGlobal("fetch", async (path: string) => {
+    if (path === "/api/monitors/stream") return new Response(null, { status: 503 })
+    if (path === "/api/monitors") return Response.json([monitor])
+    return new Promise<Response>(() => {})
+  })
+  await act(() => root.render(<Monitors channels={[]} revision={0} messageFeed={0} refresh={vi.fn()} />))
+  await act(() => container.querySelector<HTMLButtonElement>('[aria-label="备份"]')!.click())
+  const pending = container.querySelector('[aria-label="正在加载监控详情"]')!
+  const actions = container.querySelector(".monitor-detail-actions")!
+  expect(actions.querySelector(".skeleton-line")).toBeNull()
+  expect(actions.querySelectorAll("button:disabled")).toHaveLength(kind === "heartbeat" ? 3 : 4)
+  expect(actions.textContent).toContain("暂停监控")
+  expect(actions.textContent).toContain("编辑")
+  expect(pending.querySelector("h2")?.textContent).toBe("备份")
+  expect(pending.querySelectorAll(".pending-chart")).toHaveLength(kind === "heartbeat" ? 0 : 1)
+  expect(pending.querySelector(".monitor-facts")?.textContent).toContain(kind === "heartbeat" ? "最近上报" : "检测耗时")
+  expect(Array.from(pending.querySelectorAll(".monitor-metrics dt"), (dt) => dt.textContent))
+    .toEqual(["24 小时可用率", "7 天可用率", "30 天可用率"])
+  expect(pending.querySelector(".monitor-axis")?.textContent).toContain("今天")
+  expect(pending.querySelector(".pending-uptime")).not.toBeNull()
+})
+
+test("监控详情的独立标题栏显示当前状态并可展开最近检测", async () => {
+  const monitor = {
+    id: 1, config: { name: "首页", kind: "http", target: "https://example.test", interval: 60, channel_id: null },
+    state: { status: "up", since: 100, ms: 42 }, day: [1, 1], days: [],
+  }
+  vi.stubGlobal("scrollTo", vi.fn())
+  vi.stubGlobal("fetch", async (path: string) => {
+    if (path === "/api/monitors/stream") return new Response(null, { status: 503 })
+    if (path === "/api/monitors") return Response.json([monitor])
+    return Response.json({
+      ...monitor, week: [1, 1], month: [1, 1], incidents: [], alerts: [],
+      checks: [{ at: 100, ok: true, ms: 42, reason: null }],
+    })
+  })
+  await act(() => root.render(<Monitors channels={[]} revision={0} messageFeed={0} refresh={vi.fn()} />))
+  await act(() => container.querySelector<HTMLButtonElement>('[aria-label="首页"]')!.click())
+  expect(Array.from(container.querySelectorAll(".panel-head h2"), (h) => h.textContent))
+    .toEqual(["首页", "响应时间", "故障事件", "告警投递", "最近 1 次检测"])
+  expect(container.querySelector('.panel-head [data-monitor-status="up"]')?.textContent).toContain("正常")
+  const toggle = container.querySelector<HTMLButtonElement>(".panel-head h2 button")!
+  expect(toggle.getAttribute("aria-expanded")).toBe("false")
+  await act(() => toggle.click())
+  expect(toggle.getAttribute("aria-expanded")).toBe("true")
+  const checks = container.querySelector(".monitor-log:not(:empty)")?.textContent
+  expect(checks).toContain("成功")
+  expect(checks).toContain("42 ms")
+  await act(() => toggle.click())
+  expect(toggle.getAttribute("aria-expanded")).toBe("false")
 })
 
 test("消息事件只刷新监控详情中的投递结果，不重新读取整个监控列表", async () => {

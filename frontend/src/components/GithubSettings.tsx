@@ -1,10 +1,9 @@
 import { useState } from "react"
-import { Button, Input, Link, Switch, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
-import { GithubLogo } from "@phosphor-icons/react"
+import { Button, Input, Link, Switch, LayerDialog as Dialog } from "@cloudflare/kumo"
 import { api, reason, startGithub, useRemote, type LoginMethods } from "../api"
 import { Alert } from "./Common"
+import { GithubPanel } from "./SettingsPanels"
 import { CopyValue, SecretField } from "./Secrets"
-import { PanelLoading } from "./Loading"
 
 const callback = location.origin + "/api/auth/github/callback"
 const secure =
@@ -56,12 +55,7 @@ export function GithubSettings({ revision, refresh }: { revision: number; refres
   }
 
   return (
-    <LayerCard className="guide-panel">
-      <h2 className="inline-item">
-        <GithubLogo weight="fill" size={20} aria-hidden />
-        GitHub 登录
-      </h2>
-      {!data && loading && <PanelLoading label="正在加载登录设置" />}
+    <GithubPanel loading={!data && loading}>
       {data?.github && (
         <>
           <p>
@@ -115,6 +109,7 @@ export function GithubSettings({ revision, refresh }: { revision: number; refres
               在 GitHub{" "}
               <Link
                 href="https://github.com/settings/applications/new"
+                variant="current"
                 target="_blank"
                 rel="noreferrer"
               >
@@ -185,6 +180,6 @@ export function GithubSettings({ revision, refresh }: { revision: number; refres
           </Dialog.Actions>
         </Dialog.Content>
       </Dialog.Alert>
-    </LayerCard>
+    </GithubPanel>
   )
 }

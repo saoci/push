@@ -61,14 +61,22 @@ impl Client {
             return Err(DnsError::Invalid("DNS 接口必须使用 HTTPS"));
         }
         let origin = parsed.origin().ascii_serialization();
-        let cached = self.pool.lock().unwrap().get(&origin).cloned();
+        let cached = self
+            .pool
+            .lock()
+            .map_err(|_| DnsError::Unknown("DNS 连接池不可用"))?
+            .get(&origin)
+            .cloned();
         let http = if let Some(client) = cached {
             client
         } else {
             let client = transport::checked_client(&parsed, private, clear)
                 .await
                 .map_err(|_| DnsError::Invalid("DNS 接口地址受限或域名解析失败"))?;
-            self.pool.lock().unwrap().insert(origin, client.clone());
+            self.pool
+                .lock()
+                .map_err(|_| DnsError::Unknown("DNS 连接池不可用"))?
+                .insert(origin, client.clone());
             client
         };
         Ok(http.request(method, parsed))

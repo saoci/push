@@ -4,13 +4,14 @@ import { CopyValue } from "../components/Secrets"
 import { BatchDetails, BatchState, DeliveryInfo } from "../components/BatchDetails"
 import { Sharing } from "../components/Sharing"
 import { HistoryFilters, emptyFilters, appendFilters } from "../components/HistoryFilters"
-import { RowLoading } from "../components/Loading"
-import { TextAction } from "../components/TextAction"
+import { ListPagination, ListPanel, ListSearch, ViewAll } from "../components/ListControls"
+import { TableHeader } from "../components/TableHeader"
+import { TableLoading } from "../components/TableLoading"
 import {
-  Button, Checkbox, Empty, LayerCard, LayerDialog as Dialog,
-  Pagination, Select, Switch, Table, Toolbar,
+  Button, Checkbox, Empty, LayerDialog as Dialog,
+  Select, Switch, Table,
 } from "@cloudflare/kumo"
-import { ArrowRight, CaretRight, Funnel, Tray, Trash } from "@phosphor-icons/react"
+import { CaretRight, Tray, Trash } from "@phosphor-icons/react"
 import { api, reason, useRemote, type History, type Message, type Channel } from "../api"
 import { Alert, ChannelName, notify, StatusBadge, statusLabels, timestamp } from "../components/Common"
 
@@ -21,11 +22,11 @@ interface Props {
   revision: number
   live: boolean
   refresh: () => void
-  more?: () => void
+  recent?: boolean
   resend: (msg: Message, channel: Channel) => void
 }
 
-export default function Messages({ channels, filterChannels, shareHours, revision, more, resend, live, refresh }: Props) {
+export default function Messages({ channels, filterChannels, shareHours, revision, recent, resend, live, refresh }: Props) {
   const [grouped, group] = useState(false)
   const [batch, openBatch] = useState("")
   const [advanced, expand] = useState(false)
@@ -52,7 +53,7 @@ export default function Messages({ channels, filterChannels, shareHours, revisio
   }, [search])
   const params = new URLSearchParams({
     page: String(page),
-    limit: more ? "5" : "20",
+    limit: recent ? "5" : "20",
     q: term,
     status: status === "all" ? "" : status,
   })
@@ -111,172 +112,130 @@ export default function Messages({ channels, filterChannels, shareHours, revisio
   const uncertain = detail?.failure_kind === "unknown" || detail?.failure_kind === "partial"
   return (
     <>
-      <LayerCard>
-        <LayerCard.Secondary className="panel-head">
-          {more ? (
-            <>
-              <h2>最近消息</h2>
-              <TextAction onClick={more}>
-                查看全部
-                <ArrowRight />
-              </TextAction>
-            </>
-          ) : (
-            <div className="filters history-filters">
-              <Toolbar aria-label="搜索和筛选消息">
-                <Toolbar.Input
-                  aria-label="搜索消息"
-                  type="search"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索标题、正文、通道或编号"
-                />
-                <Toolbar.Button
-                  icon={Funnel}
-                  className={filterCount || advanced ? "text-action" : undefined}
-                  aria-expanded={advanced}
-                  onClick={() => expand(!advanced)}
-                >
-                  筛选{filterCount > 0 && " (" + filterCount + ")"}
-                </Toolbar.Button>
-              </Toolbar>
-              <Select<string>
-                aria-label="筛选状态"
-                value={status}
-                items={{ all: "全部状态", ...statusLabels, failed: "全部失败项" }}
-                onValueChange={(v) => {
-                  if (v) {
-                    setStatus(v)
-                    setPage(1)
-                  }
-                }}
-              />
-              <Switch
-                label="按批次"
-                checked={grouped}
-                onCheckedChange={(v) => { group(v); setPage(1) }}
-              />
-              <span className="inline-item muted">
-                <span className={"dot " + (live ? "success" : "")} />
-                {live ? "实时更新" : "定时刷新"}
-              </span>
-              <Button
-                icon={Trash}
-                onClick={() => {
-                  ask("clear")
-                  setAge("30")
-                  setProblem("")
-                }}
-              >
-                清理记录
-              </Button>
-            </div>
-          )}
-        </LayerCard.Secondary>
-        <LayerCard.Primary className="flush">
-          {!more && advanced && (
-            <HistoryFilters
-              key={resetKey}
-              channels={filterChannels}
-              filters={filters}
-              apply={(values) => {
-                if (values.start && values.end && values.start > values.end)
-                  return warn("开始日期不能晚于结束日期")
-                warn("")
-                filter(values)
+      <ListPanel toolbar={recent ? (
+        <>
+          <h2>最近消息</h2>
+          <ViewAll href="#messages" label="查看全部消息" />
+        </>
+      ) : (
+        <div className="filters history-filters">
+          <ListSearch
+            label="搜索消息" placeholder="搜索标题、正文、通道或编号"
+            value={search} change={setSearch}
+            filters={{ label: "搜索和筛选消息", count: filterCount, open: advanced, toggle: () => expand(!advanced) }}
+          />
+          <Select<string>
+            aria-label="筛选状态"
+            value={status}
+            items={{ all: "全部状态", ...statusLabels, failed: "全部失败项" }}
+            onValueChange={(v) => {
+              if (v) {
+                setStatus(v)
                 setPage(1)
-              }}
-              reset={() => {
-                filter(emptyFilters)
-                warn("")
-                setStatus("all")
-                setSearch("")
-                setTerm("")
-                setPage(1)
-                resetForm((n) => n + 1)
-              }}
+              }
+            }}
+          />
+          <Switch
+            label="按批次"
+            checked={grouped}
+            onCheckedChange={(v) => { group(v); setPage(1) }}
+          />
+          <span className="inline-item muted">
+            <span className={"dot " + (live ? "success" : "")} />
+            {live ? "实时更新" : "定时刷新"}
+          </span>
+          <Button
+            icon={Trash}
+            onClick={() => {
+              ask("clear")
+              setAge("30")
+              setProblem("")
+            }}
+          >
+            清理记录
+          </Button>
+        </div>
+      )}>
+        {!recent && advanced && (
+          <HistoryFilters
+            key={resetKey}
+            channels={filterChannels}
+            filters={filters}
+            apply={(values) => {
+              if (values.start && values.end && values.start > values.end)
+                return warn("开始日期不能晚于结束日期")
+              warn("")
+              filter(values)
+              setPage(1)
+            }}
+            reset={() => {
+              filter(emptyFilters)
+              warn("")
+              setStatus("all")
+              setSearch("")
+              setTerm("")
+              setPage(1)
+              resetForm((n) => n + 1)
+            }}
+          />
+        )}
+        <Alert text={(advanced && filterError) || error} />
+        {loading && !data ? (
+          <TableLoading kind={recent ? "recent" : "messages"} grouped={grouped} label="正在加载消息" />
+        ) : data?.items.length ? (
+          <Table className="messages" layout="fixed">
+            <TableHeader kind={recent ? "recent" : "messages"} grouped={grouped} />
+            <Table.Body>
+              {data.items.map((msg) => {
+                const counts = data.batches?.[msg.uuid]
+                const title = msg.title || msg.content.split("\n")[0] || "无标题"
+                return (
+                  <Table.Row key={msg.id} onClick={() => counts ? openBatch(msg.uuid) : inspect(msg)}>
+                    <Table.Cell>
+                      <Button
+                        variant="ghost"
+                        className="message-title"
+                        title={title}
+                        aria-label={(counts ? "查看批次 " : "查看消息 ") + title}
+                      >
+                        <span className="truncate-text">{title}</span>
+                      </Button>
+                    </Table.Cell>
+                    <Table.Cell>
+                      {counts ? (
+                        <span className="truncate-text">{counts.success} / {counts.total} 成功</span>
+                      ) : <ChannelName kind={msg.kind} name={msg.channel} showLogo={!recent} />}
+                    </Table.Cell>
+                    <Table.Cell>
+                      {counts ? <BatchState counts={counts} /> : <StatusBadge message={msg} iconOnly={recent} />}
+                    </Table.Cell>
+                    <Table.Cell>{timestamp(msg.created_at)}</Table.Cell>
+                    <Table.Cell>
+                      <CaretRight aria-hidden />
+                    </Table.Cell>
+                  </Table.Row>
+                )
+              })}
+            </Table.Body>
+          </Table>
+        ) : (
+          !error && (
+            <Empty
+              className="panel-empty"
+              size="sm"
+              icon={<Tray size={28} />}
+              title={term || filterCount || status !== "all" ? "没有匹配的消息" : "暂无消息"}
+              description={term || filterCount || status !== "all" ? "请更改搜索词或筛选条件。" : "发送到本地收件箱即可试用。"}
             />
-          )}
-          <Alert text={(advanced && filterError) || error} />
-          {loading && !data ? (
-            <RowLoading label="正在加载消息" />
-          ) : data?.items.length ? (
-            <Table className="messages" layout="fixed">
-              <Table.Header>
-                <Table.Row>
-                  {["消息标题", grouped ? "投递目标" : "推送通道", "状态", "发送时间", ""].map((h) => (
-                    <Table.Head key={h}>{h}</Table.Head>
-                  ))}
-                </Table.Row>
-              </Table.Header>
-              <Table.Body>
-                {data.items.map((msg) => {
-                  const counts = data.batches?.[msg.uuid]
-                  const title = msg.title || msg.content.split("\n")[0] || "无标题"
-                  return (
-                    <Table.Row key={msg.id} onClick={() => counts ? openBatch(msg.uuid) : inspect(msg)}>
-                      <Table.Cell>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="message-title"
-                          title={title}
-                          aria-label={(counts ? "查看批次 " : "查看消息 ") + title}
-                        >
-                          <span className="truncate-text">{title}</span>
-                        </Button>
-                      </Table.Cell>
-                      <Table.Cell>
-                        {counts ? (
-                          <span className="truncate-text">{counts.success} / {counts.total} 成功</span>
-                        ) : <ChannelName kind={msg.kind} name={msg.channel} />}
-                      </Table.Cell>
-                      <Table.Cell>
-                        {counts ? <BatchState counts={counts} /> : <StatusBadge message={msg} />}
-                      </Table.Cell>
-                      <Table.Cell>{timestamp(msg.created_at)}</Table.Cell>
-                      <Table.Cell>
-                        <CaretRight aria-hidden />
-                      </Table.Cell>
-                    </Table.Row>
-                  )
-                })}
-              </Table.Body>
-            </Table>
-          ) : (
-            !error && (
-              <Empty
-                size="sm"
-                icon={<Tray size={28} />}
-                title={term || filterCount || status !== "all" ? "没有匹配的消息" : "暂无消息"}
-                description={term || filterCount || status !== "all" ? "请更改搜索词或筛选条件。" : "发送到本地收件箱即可试用。"}
-              />
-            )
-          )}
-          {!more && data && (
-            <Pagination
-              className="pagination"
-              page={page}
-              setPage={setPage}
-              perPage={20}
-              totalCount={data.total}
-              labels={{
-                navigation: "消息分页",
-                firstPage: "第一页",
-                previousPage: "上一页",
-                nextPage: "下一页",
-                lastPage: "最后一页",
-                pageNumber: "页码",
-              }}
-            >
-              <Pagination.Info>
-                {() => <>共 {data.total} {grouped ? "批" : "条"} · 第 {page} / {pages} 页</>}
-              </Pagination.Info>
-              <Pagination.Controls />
-            </Pagination>
-          )}
-        </LayerCard.Primary>
-      </LayerCard>
+          )
+        )}
+        {!recent && data && (
+          <ListPagination
+            label="消息分页" page={page} select={setPage} perPage={20}
+            total={data.total} unit={grouped ? "批" : "条"}
+          />
+        )}
+      </ListPanel>
       {batch && (
         <BatchDetails
           key={batch}

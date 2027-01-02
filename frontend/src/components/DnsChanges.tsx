@@ -2,12 +2,15 @@ import { useEffect, useState } from "react"
 import { Button, Empty, LayerDialog as Dialog, Select, Table } from "@cloudflare/kumo"
 import { ArrowsClockwise } from "@phosphor-icons/react"
 import { useRemote } from "../api"
+import { useDialogState, type DialogVisibility } from "../hooks/useDialogState"
 import {
   accountOptions, eventLabels, noticeLabels, perPage, resultLabels, type DnsEvent, type DnsIndex,
 } from "../dns"
 import { Alert, timestamp } from "./Common"
-import { Pager, RecordDiff, Search } from "./DnsControls"
-import { RowLoading } from "./Loading"
+import { onRowClick, Pager, RecordDiff } from "./DnsControls"
+import { ListPanel, ListSearch } from "./ListControls"
+import { TableHeader } from "./TableHeader"
+import { TableLoading } from "./TableLoading"
 import { CopyValue } from "./Secrets"
 import { TextAction } from "./TextAction"
 
@@ -21,9 +24,9 @@ function summary(event: DnsEvent) {
   return action
 }
 
-function Details({ event, provider, close }: { event: DnsEvent; provider: string; close: () => void }) {
+function Details({ event, provider, close, visibility }: { visibility: DialogVisibility; event: DnsEvent; provider: string; close: () => void }) {
   return (
-    <Dialog.Root open onOpenChange={(v) => !v && close()}>
+    <Dialog.Root {...visibility} onOpenChange={(v) => !v && close()}>
       <Dialog.Content size="lg" closeLabel="关闭">
         <Dialog.Title>变更详情</Dialog.Title>
         <Dialog.Body>
@@ -70,7 +73,7 @@ export function DnsChanges({ index, revision }: { index: DnsIndex; revision: num
   const [account, choose] = useState("all")
   const [page, turn] = useState(1)
   const [load, refresh] = useState(0)
-  const [detail, inspect] = useState<DnsEvent>()
+  const [detail, inspect, visibility] = useDialogState<DnsEvent>()
   useEffect(() => {
     if (search.trim() === query) return
     const timer = window.setTimeout(() => {
@@ -99,61 +102,61 @@ export function DnsChanges({ index, revision }: { index: DnsIndex; revision: num
   }, [loading, data, error])
   return (
     <>
-      <div className="dns-toolbar">
-        <Search label="搜索域名、账号或主机记录" value={search} change={find} />
-        <Select<string>
-          aria-label="筛选账号" value={account} items={accountOptions(index.accounts)}
-          onValueChange={(v) => { if (v) choose(v); turn(1) }}
-        />
-        <Select<string>
-          aria-label="筛选结果" value={status} items={{ all: "全部结果", ...resultLabels }}
-          onValueChange={(v) => { if (v) select(v); turn(1) }}
-        />
-        <span className="dns-spacer" />
-        <Button icon={ArrowsClockwise} loading={loading} onClick={() => refresh((n) => n + 1)}>刷新变更</Button>
-      </div>
-      <Alert text={error} />
-      {loading && !data && <RowLoading label="正在加载变更记录" />}
-      {data && (data.items.length ? (
-        <Table className="dns-table dns-history">
-          <Table.Header>
-            <Table.Row>
-              {["时间", "域名", "操作", "结果", "通知", "操作详情"].map((h) => <Table.Head key={h}>{h}</Table.Head>)}
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {data.items.map((e) => (
-              <Table.Row key={e.id}>
-                <Table.Cell><time>{timestamp(e.at)}</time></Table.Cell>
-                <Table.Cell>
-                  {e.zone || e.account}
-                  {e.zone && <p className="muted">{e.account}</p>}
-                </Table.Cell>
-                <Table.Cell>{summary(e)}</Table.Cell>
-                <Table.Cell>
-                  <span className={e.status === "success" || e.status === "pending" ? "" : "dns-error"}>
-                    {resultLabels[e.status]}
-                  </span>
-                  {e.total > 1 && <span className="muted"> {e.completed}/{e.total}</span>}
-                </Table.Cell>
-                <Table.Cell>
-                  <span className={e.notification === "failed" ? "dns-error" : ""}>{noticeLabels[e.notification]}</span>
-                </Table.Cell>
-                <Table.Cell>
-                  <TextAction aria-label={"查看 " + (e.zone || e.account) + " 的变更 #" + e.id} onClick={() => inspect(e)}>
-                    查看
-                  </TextAction>
-                </Table.Cell>
-              </Table.Row>
-            ))}
-          </Table.Body>
-        </Table>
-      ) : (
-        <Empty size="sm" title={params.size > 2 ? "没有匹配的变更" : "暂无变更记录"} />
-      ))}
-      {data && <Pager page={page} total={data.total} select={turn} unit="条变更" />}
+      <ListPanel toolbar={
+        <div className="dns-toolbar">
+          <ListSearch label="搜索域名、账号或主机记录" value={search} change={find} />
+          <Select<string>
+            aria-label="筛选账号" value={account} items={accountOptions(index.accounts)}
+            onValueChange={(v) => { if (v) choose(v); turn(1) }}
+          />
+          <Select<string>
+            aria-label="筛选结果" value={status} items={{ all: "全部结果", ...resultLabels }}
+            onValueChange={(v) => { if (v) select(v); turn(1) }}
+          />
+          <span className="dns-spacer" />
+          <Button icon={ArrowsClockwise} loading={loading} onClick={() => refresh((n) => n + 1)}>刷新变更</Button>
+        </div>
+      }>
+        <Alert text={error} />
+        {loading && !data && <TableLoading kind="changes" label="正在加载变更记录" />}
+        {data && (data.items.length ? (
+          <Table className="dns-table dns-history dns-clickable" layout="fixed">
+            <TableHeader kind="changes" />
+            <Table.Body>
+              {data.items.map((e) => (
+                <Table.Row key={e.id} onClick={onRowClick(() => inspect(e))}>
+                  <Table.Cell><time>{timestamp(e.at)}</time></Table.Cell>
+                  <Table.Cell>
+                    {e.zone || e.account}
+                    {e.zone && <p className="muted">{e.account}</p>}
+                  </Table.Cell>
+                  <Table.Cell>{summary(e)}</Table.Cell>
+                  <Table.Cell>
+                    <span className={e.status === "success" || e.status === "pending" ? "" : "dns-error"}>
+                      {resultLabels[e.status]}
+                    </span>
+                    {e.total > 1 && <span className="muted"> {e.completed}/{e.total}</span>}
+                  </Table.Cell>
+                  <Table.Cell>
+                    <span className={e.notification === "failed" ? "dns-error" : ""}>{noticeLabels[e.notification]}</span>
+                  </Table.Cell>
+                  <Table.Cell>
+                    <TextAction aria-label={"查看 " + (e.zone || e.account) + " 的变更 #" + e.id} onClick={() => inspect(e)}>
+                      查看
+                    </TextAction>
+                  </Table.Cell>
+                </Table.Row>
+              ))}
+            </Table.Body>
+          </Table>
+        ) : (
+          <Empty className="panel-empty" size="sm" title={params.size > 2 ? "没有匹配的变更" : "暂无变更记录"} />
+        ))}
+        {data && <Pager page={page} total={data.total} select={turn} unit="条变更" />}
+      </ListPanel>
       {detail && (
         <Details
+          visibility={visibility}
           event={data?.items.find((item) => item.id === detail.id) ?? detail} close={() => inspect(undefined)}
           provider={index.providers.find((p) => p.key === detail.provider)?.name ?? detail.provider}
         />

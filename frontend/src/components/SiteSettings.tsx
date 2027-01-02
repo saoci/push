@@ -1,11 +1,13 @@
 import { useContext, useRef, useState } from "react"
-import { Button, Input, LayerCard } from "@cloudflare/kumo"
+import { Button, Input } from "@cloudflare/kumo"
 import { UploadSimple } from "@phosphor-icons/react"
 import { api, reason, type SiteInfo } from "../api"
 import { formats, readLogo } from "../logo"
 import { Brand, defaultSite, SiteContext } from "./Brand"
 import { Alert, notify } from "./Common"
-import { RowLoading } from "./Loading"
+import { SectionPanel } from "./ListControls"
+import { siteLogoHint, siteNameHint } from "./PageControls"
+import { SiteLoading } from "./PageLoading"
 
 export function SiteSettings() {
   const { site, error, saved } = useContext(SiteContext)
@@ -14,7 +16,7 @@ export function SiteSettings() {
   const [busy, setBusy] = useState<"reading" | "saving">()
   const picker = useRef<HTMLInputElement>(null)
   if (error) return <Alert text={"无法加载网站设置。" + error} />
-  if (!site) return <RowLoading label="正在加载网站设置" />
+  if (!site) return <SiteLoading />
   const current = draft ?? site
   const name = current.name.trim()
   const dirty = name !== site.name || current.logo !== site.logo
@@ -53,8 +55,7 @@ export function SiteSettings() {
   }
 
   return (
-    <LayerCard className="guide-panel">
-      <h2>网站设置</h2>
+    <SectionPanel title="网站设置">
       <form
         className="fields settings"
         onSubmit={(event) => {
@@ -93,7 +94,7 @@ export function SiteSettings() {
             )}
           </div>
         </div>
-        <p className="muted">支持 PNG、JPG、WebP 和 SVG，最大 5 MiB。建议使用正方形图片。</p>
+        <p className="muted">{siteLogoHint}</p>
         <Input
           label="网站名称"
           value={current.name}
@@ -101,7 +102,7 @@ export function SiteSettings() {
           maxLength={32}
           disabled={!!busy}
           onChange={(event) => update({ ...current, name: event.target.value })}
-          description="显示在登录页、侧栏、浏览器标签页和消息分享页。"
+          description={siteNameHint}
         />
         <Alert text={problem} />
         <div className="inline-item wrap-items">
@@ -113,6 +114,6 @@ export function SiteSettings() {
           </Button>
         </div>
       </form>
-    </LayerCard>
+    </SectionPanel>
   )
 }

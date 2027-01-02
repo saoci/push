@@ -1,35 +1,48 @@
-import { useCallback, useState } from "react"
-import { LayerCard, Link } from "@cloudflare/kumo"
-import { CaretRight, Pulse } from "@phosphor-icons/react"
+import { useMemo } from "react"
+import { Empty, Link } from "@cloudflare/kumo"
+import { Plus, Pulse } from "@phosphor-icons/react"
 import { useRemote } from "../api"
-import { useLive } from "../hooks/useLive"
-import { type MonitorStatus, statusLabel } from "../monitors"
-import { Alert } from "./Common"
+import { useMonitorFeed } from "../hooks/useMonitors"
+import { type Counts, type MonitorStatus, statusLabel } from "../monitors"
+import { SectionPanel, ViewAll } from "./ListControls"
+import { Trend } from "./Trend"
 
-export default function MonitorSummary({ revision }: { revision: number }) {
-  const [feed, update] = useState(0)
-  useLive(useCallback(() => update((n) => n + 1), []), "/api/monitors/stream")
-  const { data, error } = useRemote<Record<MonitorStatus, number>>("monitors/summary", revision, feed)
-  if (error) return <Alert text={error} />
-  if (!data || !Object.values(data).some(Boolean)) return null
+type Summary = Record<MonitorStatus, number> & { days: Counts[] }
+const statuses = ["up", "down", "maintenance", "paused", "unknown"] as const
 
+export default function MonitorSummary({ revision, dates, edges }: {
+  revision: number
+  dates: Date[]
+  edges: string
+}) {
+  const feed = useMonitorFeed()
+  const { data, error } = useRemote<Summary>("monitors/summary?edges=" + edges, revision, feed)
+  const stats = useMemo(() => data?.days.map(([success, total]) => ({
+    success, total, failed: total - success,
+  })), [data])
+  if (data && !error && !statuses.some((status) => data[status])) {
+    return (
+      <SectionPanel title="监控趋势" bodyClassName="trend-empty">
+        <Empty
+          className="panel-empty"
+          size="sm"
+          icon={<Pulse size={28} />}
+          title="暂无监控"
+          contents={<Link href="#monitors/new" variant="current"><Plus size={16} aria-hidden />添加监控</Link>}
+        />
+      </SectionPanel>
+    )
+  }
   return (
-    <LayerCard className="flush">
-      <Link variant="plain" className="panel-head wrap-items" href="#monitors">
-        <h2 className="inline-item"><Pulse size={18} />服务监控</h2>
+    <Trend monitor dates={dates} stats={stats} error={error}>
+      <div className="stats-more monitor-summary">
         <div className="inline-item wrap-items">
-          {(["down", "up", "maintenance", "paused", "unknown"] as const).map((status) => {
-            const count = data[status]
-            return count > 0 && (
-              <span className="inline-item" key={status}>
-                <span className={"dot " + (status === "up" ? "success" : status === "down" ? "failed" : "")} />
-                {statusLabel[status]} {count}
-              </span>
-            )
-          })}
-          <CaretRight size={16} aria-hidden />
+          {data && !error && statuses.map((status) => data[status] > 0 && (
+            <span key={status}>{statusLabel[status]} <strong>{data[status]}</strong></span>
+          ))}
         </div>
-      </Link>
-    </LayerCard>
+        <ViewAll href="#monitors" label="查看全部监控" />
+      </div>
+    </Trend>
   )
 }

@@ -1,30 +1,23 @@
-import type { ReactNode } from "react"
-import { Button, DropdownMenu as Menu, InputGroup, Pagination } from "@cloudflare/kumo"
-import { DotsThree, MagnifyingGlass } from "@phosphor-icons/react"
+import type { MouseEvent, ReactNode } from "react"
+import { Button, DropdownMenu as Menu } from "@cloudflare/kumo"
+import { DotsThree } from "@phosphor-icons/react"
+import { ListPagination } from "./ListControls"
 import { perPage, recordFields, recordLabels, type DnsDiff, type DnsListing, type DnsRecord } from "../dns"
 
-interface SearchProps {
-  label: string
-  value: string
-  change: (value: string) => void
-}
-
-export function Search({ label, value, change }: SearchProps) {
-  return (
-    <InputGroup className="dns-search">
-      <InputGroup.Addon><MagnifyingGlass size={16} aria-hidden /></InputGroup.Addon>
-      <InputGroup.Input
-        type="search" aria-label={label} placeholder={label}
-        value={value} onChange={(e) => change(e.target.value)}
-      />
-    </InputGroup>
-  )
+// Menu items render in a portal but React still bubbles their clicks through the table row.
+export function onRowClick(action: () => void) {
+  return (event: MouseEvent<HTMLTableRowElement>) => {
+    const target = event.target
+    if (!(target instanceof Element) || !event.currentTarget.contains(target)) return
+    if (target.closest("button, a, input, label, [role=checkbox], [data-row-control]") || window.getSelection()?.toString()) return
+    action()
+  }
 }
 
 export function More({ label, children, disabled }: { label: string; children: ReactNode; disabled?: boolean }) {
   return (
     <Menu>
-      <Menu.Trigger render={<Button size="sm" shape="square" disabled={disabled} aria-label={label} />}>
+      <Menu.Trigger render={<Button variant="ghost" size="sm" shape="square" disabled={disabled} aria-label={label} />}>
         <DotsThree size={18} weight="bold" aria-hidden />
       </Menu.Trigger>
       <Menu.Content align="end">{children}</Menu.Content>
@@ -32,30 +25,8 @@ export function More({ label, children, disabled }: { label: string; children: R
   )
 }
 
-interface PagerProps {
-  page: number
-  total: number
-  unit: string
-  select: (page: number) => void
-}
-
-export function Pager({ total, unit, page, select }: PagerProps) {
-  if (!total) return null
-  const count = <>共 {total} {unit}</>
-  const pages = Math.ceil(total / perPage)
-  if (pages === 1) return <p className="muted">{count}</p>
-  return (
-    <Pagination
-      className="dns-pager" page={page} setPage={select} perPage={perPage} totalCount={total}
-      labels={{
-        navigation: "分页", firstPage: "第一页", previousPage: "上一页",
-        nextPage: "下一页", lastPage: "最后一页", pageNumber: "页码",
-      }}
-    >
-      <Pagination.Info>{() => <>{count} · 第 {page} / {pages} 页</>}</Pagination.Info>
-      <Pagination.Controls />
-    </Pagination>
-  )
+export function Pager(props: Omit<React.ComponentProps<typeof ListPagination>, "perPage">) {
+  return <ListPagination {...props} perPage={perPage} />
 }
 
 export function slicePage<T>(items: T[], current: number) {

@@ -1,12 +1,14 @@
 import { useMemo, useState } from "react"
 import { LayerDialog as Dialog, Tabs } from "@cloudflare/kumo"
 import { api, reason } from "../api"
+import type { DialogVisibility } from "../hooks/useDialogState"
 import type { DnsDomain } from "../dns"
 import { Alert, notify } from "./Common"
 import { DnsZoneChecklist } from "./DnsZoneChecklist"
 
 interface Props {
   zones: DnsDomain[]
+  visibility?: DialogVisibility
   close: () => void
   saved: () => void
 }
@@ -18,7 +20,7 @@ function status(zone: DnsDomain) {
   return "已关闭"
 }
 
-export function DnsExpiry({ zones, close, saved }: Props) {
+export function DnsExpiry({ zones, visibility, close, saved }: Props) {
   const [enable, setEnable] = useState(true)
   const [selected, select] = useState(() => new Set(zones.map((z) => String(z.id))))
   const [busy, setBusy] = useState(false)
@@ -61,7 +63,7 @@ export function DnsExpiry({ zones, close, saved }: Props) {
   }
 
   return (
-    <Dialog.Root open onOpenChange={(v) => !v && close()} dismissDisabled={busy}>
+    <Dialog.Root {...(visibility ?? { open: true })} onOpenChange={(v) => !v && close()} dismissDisabled={busy}>
       <Dialog.Content size="sm" closeLabel="关闭">
         <Dialog.Title>批量设置到期提醒</Dialog.Title>
         <Dialog.Body>

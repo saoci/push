@@ -103,7 +103,60 @@ fn issue_key() -> Result<String> {
     Ok(format!("key_{}", auth::random_key()?))
 }
 
+pub async fn verify_push_token(db: &Transaction<'_>, hash: &str) -> Result<()> {
+    db.query_opt("SELECT 1 FROM push_token WHERE hash=$1", &[&hash])
+        .await?
+        .ok_or(auth::DENIED)?;
+    Ok(())
+}
+
+pub async fn channel_for_token(db: &Transaction<'_>, hash: &str) -> Result<i64> {
+    Ok(db
+        .query_opt(
+            "SELECT id FROM channels WHERE token_hash=$1 AND enabled",
+            &[&hash],
+        )
+        .await?
+        .ok_or(auth::DENIED)?
+        .try_get(0)?)
+}
+
+pub async fn mark_used(db: &Transaction<'_>, hash: &str) -> Result<()> {
+    db.execute(
+        "UPDATE named_tokens SET last_used_at=$2 WHERE hash=$1 AND last_used_at IS DISTINCT FROM $2",
+        &[&hash, &now()],
+    ).await?;
+    Ok(())
+}
+
 impl Db {
+    pub async fn has_push_token(&self) -> Result<bool> {
+        self.read(async |db| {
+            Ok(db
+                .query_one("SELECT EXISTS(SELECT 1 FROM push_token)", &[])
+                .await?
+                .try_get(0)?)
+        })
+        .await
+    }
+
+    pub async fn set_push_token(&self, hash: Option<String>) -> Result<()> {
+        self.run(async move |db| {
+            if let Some(hash) = hash {
+                db.execute(
+                    "INSERT INTO push_token(id,hash) VALUES(1,$1)
+                     ON CONFLICT (id) DO UPDATE SET hash=excluded.hash",
+                    &[&hash],
+                )
+                .await?;
+            } else {
+                db.execute("DELETE FROM push_token", &[]).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn named_tokens(&self) -> Result<Vec<Token>> {
         self.read(async |db| {
             db.query(

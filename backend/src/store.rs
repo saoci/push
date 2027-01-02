@@ -26,7 +26,9 @@ impl From<tokio_postgres::Error> for Error {
         if err.code() == Some(&tokio_postgres::error::SqlState::CHARACTER_NOT_IN_REPERTOIRE) {
             return invalid("文本包含无效字符");
         }
-        eprintln!("PostgreSQL: {err}");
+        // Server error details can include the offending row or query values.
+        let code = err.code().map_or("unknown", |state| state.code());
+        eprintln!("PostgreSQL operation failed (SQLSTATE {code})");
         internal("数据库操作失败")
     }
 }
@@ -38,8 +40,8 @@ use crate::input::Body;
 pub use dispatch::{BatchStatus, Job};
 const NO_MESSAGE: Error = Error(StatusCode::NOT_FOUND, "消息不存在");
 mod settings;
+use channels::by_id;
 pub use channels::{Channel, Edit};
-use channels::{by_id, by_name};
 pub use settings::{GithubBinding, LoginMethods, Settings, SiteInfo};
 
 #[derive(Default, Clone, Serialize)]

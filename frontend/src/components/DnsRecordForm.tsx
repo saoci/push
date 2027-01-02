@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Button, Input, LayerDialog as Dialog, Select, Switch, Textarea } from "@cloudflare/kumo"
 import { api, ApiError, reason, UnconfirmedRequest } from "../api"
+import type { DialogVisibility } from "../hooks/useDialogState"
 import {
   changed, changeLimit, isAddress, operation, type DnsDiff, type DnsDomain,
   type DnsListing, type DnsRecord, type DnsResult,
@@ -23,6 +24,7 @@ interface Props {
   zone: DnsDomain
   edit: EditRecords
   blocked: boolean
+  visibility?: DialogVisibility
   close: () => void
   reload: () => void
   done: (result: DnsResult | string) => void
@@ -60,7 +62,7 @@ function hint(type: string) {
   return type === "A" ? "填写 IPv4 地址。" : type === "AAAA" ? "填写 IPv6 地址。" : undefined
 }
 
-export function DnsRecordForm({ zone, edit, close, done, blocked, reload }: Props) {
+export function DnsRecordForm({ zone, edit, visibility, close, done, blocked, reload }: Props) {
   const { mode, snapshot, records } = edit
   const { provider } = zone
   const [record, setRecord] = useState(() => initial(zone, edit))
@@ -176,7 +178,7 @@ export function DnsRecordForm({ zone, edit, close, done, blocked, reload }: Prop
 
   const Root = dangerous ? Dialog.Alert : Dialog.Root
   return (
-    <Root open onOpenChange={(v) => !v && close()} dismissDisabled={busy}>
+    <Root {...(visibility ?? { open: true })} onOpenChange={(v) => !v && close()} dismissDisabled={busy}>
       <Dialog.Content size="lg" closeLabel="关闭">
         <Dialog.Title>{details ? "确认" + title : title}</Dialog.Title>
         <Dialog.Body>

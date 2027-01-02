@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import { Checkbox } from "@cloudflare/kumo"
 import { matches } from "../dns"
-import { Search } from "./DnsControls"
+import { ListSearch } from "./ListControls"
 import { TextAction } from "./TextAction"
 
 export interface ZoneChoice {
@@ -49,7 +49,7 @@ export function DnsZoneChecklist({ searchLabel, choices, selected, change, disab
     <div className="dns-import" onKeyDown={(e) => {
       if (e.key === "Enter" && e.target instanceof HTMLInputElement && e.target.type === "search") e.preventDefault()
     }}>
-      <Search label={searchLabel} value={query} change={(s) => { search(s); show(50) }} />
+      <ListSearch label={searchLabel} value={query} change={(s) => { search(s); show(50) }} />
       <div className="dns-import-head">
         <Checkbox
           label={query ? "全选搜索结果" : "全选"} checked={!!total && total === filtered.length}

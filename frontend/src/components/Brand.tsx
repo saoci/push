@@ -21,7 +21,6 @@ export function SiteProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     // The public page owns its title and icon, even if site loads later.
     if (!site || /^\/status(?:\/|$)/.test(location.pathname)) return
-    document.title = site.name + " · 消息推送"
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
     if (icon) icon.href = site.logo || defaultLogo
   }, [site])
@@ -29,10 +28,22 @@ export function SiteProvider({ children }: { children: ReactNode }) {
   return <SiteContext.Provider value={{ site, error, saved }}>{children}</SiteContext.Provider>
 }
 
+export function useSiteTitle(page?: string) {
+  const { site = defaultSite } = useContext(SiteContext)
+  useEffect(() => {
+    document.title = page ? page + " · " + site.name : site.name + " · 控制台"
+  }, [site.name, page])
+}
+
 export function Brand({ preview }: { preview?: SiteInfo }) {
   const { site } = useContext(SiteContext)
   const info = preview ?? site
-  if (!info) return <SkeletonLine minWidth={80} maxWidth={100} blockHeight={29} />
+  if (!info) return (
+    <div className="brand" aria-hidden>
+      <SkeletonLine className="h-7 w-7 shrink-0 rounded-md" />
+      <SkeletonLine className="w-20 rounded-full" />
+    </div>
+  )
   return (
     <div className="brand">
       <img src={info.logo || defaultLogo} width={29} height={29} alt="" />

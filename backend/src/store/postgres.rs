@@ -202,10 +202,7 @@ impl Db {
                 .await
                 .unwrap()
         };
-        connection.map_err(|err| {
-            eprintln!("PostgreSQL connection: {err}");
-            internal("无法连接 PostgreSQL，请检查 DATABASE_URL 和网络")
-        })
+        connection.map_err(|_| internal("无法连接 PostgreSQL，请检查 DATABASE_URL 和网络"))
     }
 }
 

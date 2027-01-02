@@ -1,18 +1,11 @@
 use super::{Channel, Delivery, Message};
-use crate::{Result, Shared, auth, render};
-use axum::{
-    extract::{
-        Path, Query, State, WebSocketUpgrade,
-        ws::{CloseFrame, Message as Frame, WebSocket},
-    },
-    http::HeaderMap,
-    response::Response,
-};
-use serde::{Deserialize, Serialize};
+use crate::{Shared, auth, render};
+use axum::extract::ws::{CloseFrame, Message as Frame, WebSocket};
+use serde::Serialize;
 use serde_json::json;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{mpsc, oneshot};
@@ -86,8 +79,18 @@ impl Slot {
 pub struct Clients(Arc<Mutex<HashMap<i64, Slot>>>);
 
 impl Clients {
+    fn slots(&self) -> MutexGuard<'_, HashMap<i64, Slot>> {
+        self.0.lock().unwrap_or_else(|poisoned| {
+            // Drop uncertain bindings and force clients to authenticate again.
+            let mut slots = poisoned.into_inner();
+            slots.clear();
+            self.0.clear_poison();
+            slots
+        })
+    }
+
     pub fn connections(&self, ids: Vec<i64>) -> Vec<Connection> {
-        let slots = self.0.lock().unwrap();
+        let slots = self.slots();
         ids.into_iter()
             .map(|channel_id| {
                 slots
@@ -102,7 +105,7 @@ impl Clients {
     }
 
     fn attach(&self, id: i64, peer: Peer) {
-        let mut slots = self.0.lock().unwrap();
+        let mut slots = self.slots();
         let slot = slots.entry(id).or_default();
         slot.close(REPLACED);
         slot.info.channel_id = id;
@@ -113,14 +116,14 @@ impl Clients {
     }
 
     fn heartbeat(&self, id: i64, sink: &mpsc::Sender<Packet>) {
-        if let Some(slot) = self.0.lock().unwrap().get_mut(&id).filter(|s| s.owns(sink)) {
+        if let Some(slot) = self.slots().get_mut(&id).filter(|s| s.owns(sink)) {
             slot.info.last_heartbeat_at = Some(now());
         }
     }
 
     fn detach(&self, id: i64, sink: &mpsc::Sender<Packet>, reason: End) -> bool {
         // The old task may finish after its replacement has already connected.
-        let mut slots = self.0.lock().unwrap();
+        let mut slots = self.slots();
         if let Some(slot) = slots.get_mut(&id).filter(|s| s.owns(sink)) {
             slot.close(reason);
             return true;
@@ -131,7 +134,7 @@ impl Clients {
     pub fn reconfigure(&self, ch: &Channel) {
         if !ch.enabled {
             self.disable(ch.id);
-        } else if let Some(slot) = self.0.lock().unwrap().get_mut(&ch.id)
+        } else if let Some(slot) = self.slots().get_mut(&ch.id)
             && slot
                 .peer
                 .as_ref()
@@ -142,22 +145,20 @@ impl Clients {
     }
 
     pub fn disable(&self, id: i64) {
-        if let Some(slot) = self.0.lock().unwrap().get_mut(&id) {
+        if let Some(slot) = self.slots().get_mut(&id) {
             slot.close(DISABLED);
         }
     }
 
     pub fn forget(&self, id: i64) {
-        if let Some(mut slot) = self.0.lock().unwrap().remove(&id) {
+        if let Some(mut slot) = self.slots().remove(&id) {
             slot.close(REMOVED);
         }
     }
 
     pub async fn send(&self, ch: &Channel, m: &Message) -> Delivery<()> {
         let sink = self
-            .0
-            .lock()
-            .unwrap()
+            .slots()
             .get(&ch.id)
             .and_then(|slot| slot.peer.as_ref())
             .filter(|peer| peer.key == auth::digest(&ch.secret))
@@ -174,48 +175,13 @@ impl Clients {
     }
 }
 
-#[derive(Deserialize)]
-pub struct Key {
-    secret: Option<String>,
-    channel: Option<String>,
-}
-
-pub async fn register(
-    State(app): State<Shared>,
-    Path(name): Path<String>,
-    Query(query): Query<Key>,
-    headers: HeaderMap,
-    ws: WebSocketUpgrade,
-) -> Result<Response> {
-    let key = auth::credential(&headers)
-        .or(query.secret.as_deref())
-        .ok_or(auth::DENIED)?;
-    if !(24..=256).contains(&key.len()) {
-        return Err(auth::DENIED);
-    }
-    // Legacy clients address /admin?channel=... . An ambiguous key must
-    // never silently select the first matching destination.
-    let selected = query.channel.filter(|s| !s.is_empty());
-    let target = if name == "admin" {
-        selected
-    } else {
-        if selected.is_some_and(|s| s != name) {
-            return Err(auth::DENIED);
-        }
-        Some(name)
-    };
-    let digest = auth::digest(key);
-    let id = app
-        .db
-        .with_websocket(target.clone(), digest.clone(), Ok)
-        .await?;
-    Ok(ws
-        .max_message_size(16384)
-        .max_frame_size(16384)
-        .on_upgrade(move |socket| serve(app, socket, id, digest, target)))
-}
-
-async fn serve(app: Shared, mut socket: WebSocket, id: i64, key: String, target: Option<String>) {
+pub(crate) async fn serve(
+    app: Shared,
+    mut socket: WebSocket,
+    id: i64,
+    key: String,
+    target: Option<String>,
+) {
     let mut stop = app.runtime.stop.subscribe();
     let clients = app.runtime.clients.clone();
     let (sink, mut packets) = mpsc::channel(16);
@@ -328,7 +294,7 @@ async fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, routing::get};
+    use axum::{Router, extract::WebSocketUpgrade, routing::get};
     use std::net::Ipv4Addr;
 
     #[tokio::test]

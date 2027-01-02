@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { Autocomplete, Button, Input, LayerDialog as Dialog, Select, Switch } from "@cloudflare/kumo"
 import { api, reason, type Channel } from "../api"
+import type { DialogVisibility } from "../hooks/useDialogState"
 import { channelReady, type DnsAccount, type DnsIndex, type DnsZone } from "../dns"
 import { DnsZoneChecklist, type ZoneChoice } from "./DnsZoneChecklist"
 import { Alert, notify, timestamp } from "./Common"
@@ -8,6 +9,7 @@ import { SecretField } from "./Secrets"
 import { TextAction } from "./TextAction"
 
 interface DialogProps {
+  visibility?: DialogVisibility
   close: () => void
   saved: () => void
 }
@@ -18,7 +20,7 @@ interface AccountProps extends DialogProps {
   channels: Channel[]
 }
 
-export function DnsAccountForm({ account, index, channels, close, saved }: AccountProps) {
+export function DnsAccountForm({ account, index, channels, visibility, close, saved }: AccountProps) {
   const [provider, choose] = useState(account?.provider ?? index.providers[0]?.key)
   const [config, setConfig] = useState(account?.config ?? {})
   const [cleared, clear] = useState<string[]>([])
@@ -104,7 +106,7 @@ export function DnsAccountForm({ account, index, channels, close, saved }: Accou
   }
 
   return (
-    <Dialog.Root open onOpenChange={(v) => !v && close()} dismissDisabled={!!busy}>
+    <Dialog.Root {...(visibility ?? { open: true })} onOpenChange={(v) => !v && close()} dismissDisabled={!!busy}>
       <Dialog.Content size="lg" closeLabel="关闭">
         <Dialog.Title>{account ? "编辑服务商账号" : "添加服务商账号"}</Dialog.Title>
         <Dialog.Body>
@@ -244,7 +246,7 @@ export function DnsAccountForm({ account, index, channels, close, saved }: Accou
   )
 }
 
-export function RemoveAccount({ account, close, saved }: DialogProps & { account: DnsAccount }) {
+export function RemoveAccount({ account, visibility, close, saved }: DialogProps & { account: DnsAccount }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   async function remove() {
@@ -260,7 +262,7 @@ export function RemoveAccount({ account, close, saved }: DialogProps & { account
     }
   }
   return (
-    <Dialog.Alert open onOpenChange={(v) => !v && close()} dismissDisabled={busy}>
+    <Dialog.Alert {...(visibility ?? { open: true })} onOpenChange={(v) => !v && close()} dismissDisabled={busy}>
       <Dialog.Content size="sm" closeLabel="关闭">
         <Dialog.Title>移除服务商账号</Dialog.Title>
         <Dialog.Body>
@@ -283,7 +285,7 @@ interface GroupProps extends DialogProps {
   refreshed?: () => void
 }
 
-export function ZoneGroup({ zone, account, groups, close, saved, notifications, refreshed }: GroupProps) {
+export function ZoneGroup({ zone, account, groups, visibility, close, saved, notifications, refreshed }: GroupProps) {
   const [queried, setDates] = useState<DnsZone>()
   const dates = queried ?? zone
   const [remind, setRemind] = useState(!!zone.expiry_notify)
@@ -336,7 +338,7 @@ export function ZoneGroup({ zone, account, groups, close, saved, notifications, 
     }
   }
   return (
-    <Dialog.Root open onOpenChange={(v) => !v && close()} dismissDisabled={busy}>
+    <Dialog.Root {...(visibility ?? { open: true })} onOpenChange={(v) => !v && close()} dismissDisabled={busy}>
       <Dialog.Content size="sm" closeLabel="关闭">
         <Dialog.Title>域名设置</Dialog.Title>
         <Dialog.Body>

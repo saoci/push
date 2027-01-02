@@ -1,27 +1,15 @@
 import { useState } from "react"
-import { LayerCard, Select } from "@cloudflare/kumo"
 import { CodeHighlighted, ShikiProvider } from "@cloudflare/kumo/code"
+import { GuideFields } from "../components/GuideFields"
+import { SectionPanel } from "../components/ListControls"
+import { GuideActions, guideIntro, type Example } from "../components/PageControls"
 import { CopyValue } from "../components/Secrets"
-
-const examples = {
-  basic: "发送消息",
-  group: "群组与 Markdown",
-  once: "防止重复投递",
-  async: "异步投递",
-  status: "查询状态",
-  retry: "重试明确失败项",
-  legacy: "兼容接口",
-  socket: "WebSocket",
-  hook: "入站 Webhook",
-}
-type Example = keyof typeof examples
 
 function sample(kind: Example) {
   const origin = location.origin
   let path = "/push"
   let auth = '  -H "Authorization: Bearer $PUSH_TOKEN"'
-  let note =
-    "在「设置」中为脚本创建应用令牌并保存为 PUSH_TOKEN。也可使用已有的全局或通道令牌。绑定通道时省略 channel 和 to。"
+  let note = guideIntro
   let payload: Record<string, unknown> | undefined = { title: "部署完成", content: "所有实例运行正常" }
   switch (kind) {
     case "once":
@@ -92,16 +80,8 @@ export default function Guide() {
   const { url, code, note } = sample(example)
   return (
     <>
-      <LayerCard className="guide-panel">
-        <div className="inline-item between wrap-items">
-          <h2>接入示例</h2>
-          <Select<Example>
-            aria-label="选择接入示例"
-            value={example}
-            items={examples}
-            onValueChange={(v) => v && select(v)}
-          />
-        </div>
+      <GuideActions example={example} select={select} />
+      <SectionPanel title="接入示例">
         <CopyValue key={url} label="请求地址" value={url} />
         <p>{note}</p>
         <ShikiProvider
@@ -111,46 +91,8 @@ export default function Guide() {
         >
           <CodeHighlighted lang="bash" code={code} />
         </ShikiProvider>
-      </LayerCard>
-      <LayerCard className="guide-panel">
-        <h2>推送字段</h2>
-        <p>
-          <code>/push</code> 支持 POST JSON、表单与 GET 查询参数，令牌通过 Authorization 请求头传递。
-        </p>
-        <dl>
-          {[
-            ["title", "标题可选，最多 200 个字符。"],
-            [
-              "content",
-              "消息正文。支持 desp。仅传 description 时用它作为正文，摘要与正文共 1 至 12,000 个字符。",
-            ],
-            ["description", "摘要，和正文分别传递。也接受 short。"],
-            [
-              "channel",
-              "指定通道或群组名称，多个名称用英文逗号分隔。JSON 也可用 channels 数组，展开后最多 16 个目标。",
-            ],
-            [
-              "to",
-              "可选接收人。群组按成员顺序用 | 分隔，空位使用默认值。能否指定接收人或 @all 取决于通道。",
-            ],
-            ["url", "可选 HTTP(S) 原文链接。"],
-            ["render_mode", "raw 为纯文本，markdown 为富文本，code 为代码块。具体显示取决于接收平台。"],
-            ["async", "传 true 时先排队，返回 uuid。关闭记录保存后仅支持同步外部投递。"],
-            ["persisted", "是否已保存记录。queryable 为 false 时，当前凭证无法查询该批次。"],
-            ["replayed", "为 true 表示命中原幂等键，未重复投递。"],
-            ["diagnostic", "失败时提供脱敏错误码、检查建议和重试建议。duration_ms 为投递耗时。"],
-            ["results", "同步投递失败时返回 HTTP 502。请检查每个目标的状态和 failure_kind。"],
-            ["failure_kind", "rejected 表示明确失败，unknown 结果未知，partial 部分送达。后两种需先核实接收情况。"],
-          ].map(([k, v]) => (
-            <div key={k}>
-              <dt>
-                <code>{k}</code>
-              </dt>
-              <dd>{v}</dd>
-            </div>
-          ))}
-        </dl>
-      </LayerCard>
+      </SectionPanel>
+      <GuideFields />
     </>
   )
 }

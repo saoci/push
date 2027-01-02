@@ -1,8 +1,8 @@
 import { useState } from "react"
-import { Banner, Button, ButtonGroup, Input, LayerCard, LayerDialog as Dialog } from "@cloudflare/kumo"
-import { DownloadSimple, UploadSimple } from "@phosphor-icons/react"
+import { Banner, Button, Input, LayerDialog as Dialog } from "@cloudflare/kumo"
 import { api, reason } from "../api"
 import { Alert, Disclosure, notify } from "./Common"
+import { BackupPanel } from "./SettingsPanels"
 import { CopyValue, SecretField } from "./Secrets"
 
 interface Envelope {
@@ -145,15 +145,7 @@ export function Backup({ refresh }: { refresh: () => void }) {
   }
 
   return (
-    <LayerCard className="guide-panel">
-      <h2>配置备份与恢复</h2>
-      <p className="muted">
-        加密备份包含通道凭据、群组成员、Webhook 规则和消息模板。登录信息、推送令牌、原接口密钥、消息记录、监控和 DNS 数据不随配置迁移。
-      </p>
-      <ButtonGroup aria-label="配置备份操作">
-        <Button icon={DownloadSimple} onClick={() => reset("export")}>导出备份</Button>
-        <Button icon={UploadSimple} onClick={() => reset("import")}>导入备份</Button>
-      </ButtonGroup>
+    <BackupPanel open={reset}>
       <Dialog.Root
         open={!!mode}
         onOpenChange={(open) => !open && reset()}
@@ -253,6 +245,6 @@ export function Backup({ refresh }: { refresh: () => void }) {
           )}
         </Dialog.Content>
       </Dialog.Root>
-    </LayerCard>
+    </BackupPanel>
   )
 }

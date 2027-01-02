@@ -1,3 +1,4 @@
+import { AddPageAction } from "../components/PageControls"
 import { useState } from "react"
 import {
   Badge,
@@ -13,7 +14,6 @@ import {
 } from "@cloudflare/kumo"
 import {
   PencilSimple,
-  Plus,
   Trash,
   PaperPlaneTilt,
   DotsThree,
@@ -140,6 +140,7 @@ export default function Channels({ channels, persist, onChange, send, onReport, 
   }
   return (
     <>
+      <AddPageAction section="#channels" add={() => start()} />
       <Alert text={!open && !action && !operation ? error || (hasSockets ? connections.error : "") : ""} />
       <LayerCard>
         <LayerCard.Secondary className="panel-head channel-toolbar">
@@ -170,13 +171,10 @@ export default function Channels({ channels, persist, onChange, send, onReport, 
               <ListChecks size={18} />
               <span className="bulk-label">批量启停</span>
             </Button>
-            <Button icon={Plus} onClick={() => start()}>
-              添加通道
-            </Button>
           </div>
         </LayerCard.Secondary>
         <LayerCard.Primary className="flush">
-          {visible.length === 0 && <Empty size="sm" title="没有匹配的通道" description="请更改搜索词或通道类型。" />}
+          {visible.length === 0 && <Empty className="panel-empty" size="sm" title="没有匹配的通道" description="请更改搜索词或通道类型。" />}
           {visible.map((ch) => {
             const url = "channels/" + ch.id
             const unavailable = !persist && needsInbox(ch, channels)
@@ -199,7 +197,7 @@ export default function Channels({ channels, persist, onChange, send, onReport, 
                   <div>
                     <div className="inline-item wrap-items">
                       <strong>{ch.name}</strong>
-                      {ch.is_default && <Badge variant="info">默认</Badge>}
+                      {ch.is_default && <Badge variant="secondary">默认</Badge>}
                       {!ch.enabled && <Badge variant="secondary">已停用</Badge>}
                       {client && ch.enabled && (
                         <Badge variant={client.online ? "success" : "secondary"}>

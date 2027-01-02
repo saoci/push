@@ -4,7 +4,10 @@ use crate::{
     delivery,
     input::{Body, Input, Plan},
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub struct Job {
@@ -20,12 +23,28 @@ pub struct Batch {
     pub replay: Option<Vec<Message>>,
 }
 
+// Capture both revisions in the same transaction as recipient selection.
+#[derive(Clone, Copy)]
+pub(super) struct Owner {
+    id: i64,
+    revision: i64,
+}
+
+impl From<&Channel> for Owner {
+    fn from(ch: &Channel) -> Self {
+        Self {
+            id: ch.id,
+            revision: ch.revision,
+        }
+    }
+}
+
 pub(super) async fn resolve(
     db: &Transaction<'_>,
     channel_id: Option<i64>,
     plan: &Plan,
     persist: bool,
-) -> Result<Vec<(Channel, String, i64)>> {
+) -> Result<Vec<(Channel, String, Owner)>> {
     let requested = if let Some(id) = channel_id {
         let ch = by_id(db, id).await?;
         if !plan.names.is_empty() && (plan.names.len() != 1 || plan.names[0] != ch.name) {
@@ -39,15 +58,16 @@ pub(super) async fn resolve(
             .try_get(0)?;
         vec![by_id(db, default).await?]
     } else {
-        let mut channels = Vec::with_capacity(plan.names.len());
-        for name in &plan.names {
-            channels.push(by_name(db, name).await?);
-        }
-        channels
+        channels::by_names(db, &plan.names).await?
     };
+    let member_ids = requested
+        .iter()
+        .flat_map(|ch| ch.members.iter().map(|m| m.id))
+        .collect::<Vec<_>>();
+    let members = channels::by_ids(db, &member_ids).await?;
     let mut jobs = Vec::new();
     let mut seen = delivery::Recipients::default();
-    let mut add = |ch: Channel, to: String, owner: i64| -> Result<()> {
+    let mut add = |ch: Channel, to: String, owner: Owner| -> Result<()> {
         if !ch.enabled {
             return Err(invalid("所选通道或群组成员已停用"));
         }
@@ -64,7 +84,7 @@ pub(super) async fn resolve(
         if !ch.enabled {
             return Err(invalid("所选通道已停用"));
         }
-        let id = ch.id;
+        let owner = Owner::from(&ch);
         if ch.kind == "group" {
             let targets = plan.body.to.split('|').collect::<Vec<_>>();
             if !plan.body.to.is_empty() && targets.len() != ch.members.len() {
@@ -76,10 +96,10 @@ pub(super) async fn resolve(
                 } else {
                     targets[i].to_string()
                 };
-                add(by_id(db, m.id).await?, to, id)?;
+                add(members.get(&m.id).ok_or(MISSING)?.clone(), to, owner)?;
             }
         } else {
-            add(ch, plan.body.to.clone(), id)?;
+            add(ch, plan.body.to.clone(), owner)?;
         }
     }
     if jobs.is_empty() {
@@ -122,11 +142,12 @@ async fn admission(
 async fn insert_message(
     tx: &Transaction<'_>,
     msg: &Message,
-    owner: i64,
+    owner: Owner,
+    channel_rev: i64,
     link: Option<&str>,
     scope: &Scope,
 ) -> Result<i64> {
-    let guards = retry_guards(tx, scope, &msg.uuid, msg.channel_id, owner).await?;
+    let guards = retry_guards(scope, msg, owner, channel_rev);
     let row = tx.query_one(
         "INSERT INTO messages(
             channel_id,channel,kind,title,content,description,render_mode,url,
@@ -144,7 +165,7 @@ async fn insert_message(
             &msg.url,
             &msg.to,
             &msg.uuid,
-            &owner,
+            &owner.id,
             &link,
             &(msg.status == "queued"),
             &msg.created_at,
@@ -159,22 +180,18 @@ async fn insert_message(
 
 // Bind retries to the issuing token and both route versions. Changing a
 // group, credentials or the default recipient must never retarget old data.
-async fn retry_guards(
-    db: &Transaction<'_>,
+fn retry_guards(
     scope: &Scope,
-    batch: &str,
-    channel: i64,
-    owner: i64,
-) -> Result<(Option<String>, String)> {
-    let revisions = db
-        .query_opt(
-            "SELECT c.revision,o.revision FROM channels c, channels o WHERE c.id=$1 AND o.id=$2",
-            &[&channel, &owner],
-        )
-        .await?
-        .ok_or(Error(StatusCode::CONFLICT, "原通道已删除，无法重试"))?;
-    let channel_rev: i64 = revisions.try_get(0)?;
-    let owner_rev: i64 = revisions.try_get(1)?;
+    msg: &Message,
+    owner: Owner,
+    channel_rev: i64,
+) -> (Option<String>, String) {
+    let batch = &msg.uuid;
+    let channel = msg.channel_id;
+    let Owner {
+        id: owner,
+        revision: owner_rev,
+    } = owner;
     let guard = |key: &str| {
         auth::digest(&format!(
             "{key}:{batch}:{channel}:{owner}:{channel_rev}:{owner_rev}"
@@ -186,21 +203,35 @@ async fn retry_guards(
         Scope::Global(hash) | Scope::Channel(hash) | Scope::Named(hash) => Some(guard(hash)),
         _ => None,
     };
-    Ok((issuer, admin))
+    (issuer, admin)
+}
+
+async fn retry_channels(db: &Transaction<'_>, rows: &[Row]) -> Result<HashMap<i64, Channel>> {
+    let mut ids = Vec::new();
+    for row in rows {
+        if row.try_get::<_, Option<&str>>("failure_kind")? == Some("rejected")
+            && row.try_get::<_, Option<&str>>("retry_uuid")?.is_none()
+        {
+            ids.push(row.try_get("channel_id")?);
+            ids.extend(row.try_get::<_, Option<i64>>("owner_id")?);
+        }
+    }
+    channels::by_ids(db, &ids).await
 }
 
 // The console and token APIs use independent proofs for the same route.
 // Check both the destination channel and its group before enqueueing.
-async fn checked_target(
-    db: &Transaction<'_>,
+fn checked_target<'a>(
+    channels: &'a HashMap<i64, Channel>,
     scope: &Scope,
     m: &Message,
     owner: i64,
     guard: Option<&str>,
-) -> Result<Channel> {
-    let expected = retry_guards(db, scope, &m.uuid, m.channel_id, owner)
-        .await?
-        .0;
+) -> Result<(&'a Channel, Owner)> {
+    let (Some(ch), Some(group)) = (channels.get(&m.channel_id), channels.get(&owner)) else {
+        return Err(Error(StatusCode::CONFLICT, "原通道已删除，无法重试"));
+    };
+    let expected = retry_guards(scope, m, Owner::from(group), ch.revision).0;
     if guard.is_none() || guard != expected.as_deref() {
         let reason = if matches!(scope, Scope::All) {
             "原通道或群组已变更，或旧记录缺少配置版本，无法安全重试"
@@ -209,11 +240,10 @@ async fn checked_target(
         };
         return Err(Error(StatusCode::CONFLICT, reason));
     }
-    let ch = by_id(db, m.channel_id).await?;
-    if !ch.enabled || (owner != ch.id && !by_id(db, owner).await?.enabled) {
+    if !ch.enabled || !group.enabled {
         return Err(Error(StatusCode::CONFLICT, "原通道已停用"));
     }
-    Ok(ch)
+    Ok((ch, Owner::from(group)))
 }
 
 async fn create_batch(
@@ -221,7 +251,7 @@ async fn create_batch(
     scope: &Scope,
     grant: Grant,
     cfg: &Settings,
-    targets: Vec<(Channel, Body, i64)>,
+    targets: Vec<(Channel, Body, Owner)>,
     queued: bool,
     permits: Option<OwnedSemaphorePermit>,
 ) -> Result<Batch> {
@@ -249,7 +279,15 @@ async fn create_batch(
             ..Default::default()
         };
         if cfg.persist {
-            message.id = insert_message(tx, &message, owner, link.as_deref(), scope).await?;
+            message.id = insert_message(
+                tx,
+                &message,
+                owner,
+                channel.revision,
+                link.as_deref(),
+                scope,
+            )
+            .await?;
         }
         jobs.push(Job { channel, message });
     }
@@ -578,6 +616,7 @@ impl Db {
             }
             let mut targets = Vec::new();
             let mut originals = Vec::new();
+            let channels = retry_channels(tx, &rows).await?;
             for row in rows {
                 let m = message(&row)?;
                 if matches!(m.status.as_str(), "queued" | "pending") {
@@ -597,9 +636,9 @@ impl Db {
                 } else {
                     "retry_guard"
                 })?;
-                let ch = checked_target(tx, &scope, &m, owner, guard).await?;
+                let (ch, owner) = checked_target(&channels, &scope, &m, owner, guard)?;
                 originals.push(m.id);
-                targets.push((ch, m.body, owner));
+                targets.push((ch.clone(), m.body, owner));
             }
             if ids
                 .as_ref()
@@ -642,7 +681,13 @@ impl Db {
             }
             let rows = tx
                 .query(BATCH_QUERY, &[&uuid, &id, &scope.issuer()])
-                .await?
+                .await?;
+            let channels = if matches!(scope, Scope::All) && cfg.persist {
+                retry_channels(tx, &rows).await?
+            } else {
+                HashMap::new()
+            };
+            let rows = rows
                 .iter()
                 .map(|r| {
                     let owner: Option<i64> = r.try_get("owner_id")?;
@@ -662,9 +707,7 @@ impl Db {
                     && m.failure_kind.as_deref() == Some("rejected")
                     && m.retry_uuid.is_none()
                     && let Some(owner) = owner
-                    && checked_target(tx, &scope, &m, owner, guard.as_deref())
-                        .await
-                        .is_ok()
+                    && checked_target(&channels, &scope, &m, owner, guard.as_deref()).is_ok()
                 {
                     retryable_ids.push(m.id);
                 }

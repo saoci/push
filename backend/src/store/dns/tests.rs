@@ -574,6 +574,46 @@ async fn verification_records_and_transport_data_stay_out_of_history_and_notific
 }
 
 #[tokio::test]
+async fn expiry_batch_keeps_fixed_group_versions_separate_from_default_routes() {
+    let db = Db::test().await;
+    let channel = db.save(None, hook("fixed"), true).await.unwrap();
+    let group = db.save(None, team(channel.id), true).await.unwrap();
+    let fixed = add_account(&db, Some(group.id)).await;
+    let default = add_account(&db, None).await;
+    db.run(async |tx| {
+        let at = now();
+        tx.execute(
+            "UPDATE dns_zones SET expiry_notify=true,expires_at=$1",
+            &[&(at + 3600)],
+        )
+        .await?;
+        expiry::enqueue(tx, at).await?;
+        expiry::enqueue(tx, at).await?;
+        let rows = tx
+            .query(
+                "SELECT c.account_id,n.channel_id,n.route_versions FROM dns_changes c
+             JOIN dns_notifications n ON n.change_id=c.id
+             WHERE c.action='expiry' AND c.status='success' AND n.status='pending'
+             ORDER BY c.account_id",
+                &[],
+            )
+            .await?;
+        assert_eq!(rows.len(), 2);
+        for (row, account) in rows.iter().zip([fixed, default]) {
+            assert_eq!(row.try_get::<_, i64>(0)?, account.id);
+            assert_eq!(row.try_get::<_, Option<i64>>(1)?, account.channel_id);
+            assert_eq!(
+                row.try_get::<_, Option<String>>(2)?,
+                dispatch::route_versions(tx, account.channel_id).await?
+            );
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn expiry_notices_use_the_account_route_once_per_stage_and_reset_on_renewal() {
     let db = Db::test().await;
     let account = add_account(&db, Some(1)).await;

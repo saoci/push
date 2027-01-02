@@ -1,3 +1,4 @@
+use super::SensitiveJson;
 use crate::{Error, Result, Shared, auth, input::Input, invalid, render, store::Message};
 use axum::{
     Json,
@@ -13,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{convert::Infallible, time::Duration};
 
-pub async fn preview(Json(input): Json<Input>) -> Result<Json<Value>> {
+pub async fn preview(SensitiveJson(input): SensitiveJson<Input>) -> Result<Json<Value>> {
     let body = input.normalize(false)?.body;
     Ok(Json(json!({"html":render::content(&body)})))
 }

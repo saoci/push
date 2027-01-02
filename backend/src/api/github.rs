@@ -110,7 +110,7 @@ fn valid_origin(origin: &str) -> bool {
 pub async fn bind(
     State(app): State<Shared>,
     headers: HeaderMap,
-    Json(client): Json<Credentials>,
+    SensitiveJson(client): SensitiveJson<Credentials>,
 ) -> Result<Response> {
     if !valid_origin(&client.origin) {
         return Err(invalid("请从 HTTPS 或本机回环地址打开控制台后绑定"));
@@ -291,10 +291,11 @@ pub async fn callback(
         (flow, flows.revision)
     };
     let clear = verifier_cookie(&flow.credentials.origin, "", 0);
+    let Ok(clear) = clear.parse() else {
+        return crate::internal("无法清除 GitHub 登录凭证").into_response();
+    };
     let mut response = finish(&app, flow, revision, query, verifier).await;
-    response
-        .headers_mut()
-        .append(header::SET_COOKIE, clear.parse().unwrap());
+    response.headers_mut().append(header::SET_COOKIE, clear);
     response
 }
 

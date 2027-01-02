@@ -7,6 +7,7 @@ import { DnsChanges } from "../src/components/DnsChanges"
 import { DnsRecordForm, type EditRecords } from "../src/components/DnsRecordForm"
 import { DnsRecords } from "../src/components/DnsRecords"
 import { pages } from "../src/components/Navigation"
+import { PageLayout } from "../src/components/PageHeader"
 import {
   domains, type DnsAccount, type DnsEvent, type DnsIndex, type DnsListing, type DnsProvider, type DnsRecord,
 } from "../src/dns"
@@ -64,7 +65,8 @@ let container: HTMLElement
 const animations = Object.getOwnPropertyDescriptor(Element.prototype, "getAnimations")
 
 beforeEach(() => {
-  // Kumo observes its tab strip and dialog scroller. jsdom has no layout.
+  vi.stubGlobal("scrollTo", vi.fn())
+  // Kumo observes its dialog scroller. jsdom has no layout.
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
     unobserve() {}
@@ -100,25 +102,63 @@ async function change(field: HTMLInputElement, value: string) {
   })
 }
 
+async function menuItem(trigger: HTMLElement, label: string) {
+  await act(() => trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })))
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((e) => e.textContent === label)!
+}
+
+async function batchAction(label: string) {
+  const action = await menuItem(button("批量操作"), label)
+  await act(() => action.click())
+}
+
 async function option(label: string, value: string) {
   await act(() => byLabel(label).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })))
   const item = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((e) => e.textContent === value)!
   await act(() => item.click())
 }
 
+function dnsPage(section: "#dns" | "#dns/accounts" | "#dns/changes" = "#dns") {
+  const page = pages.find((p) => p.hash === section)!
+  return (
+    <PageLayout label={page.title} parent={page.parent}>
+      <Dns key={section} section={section} channels={[channel]} revision={0} />
+    </PageLayout>
+  )
+}
+
+test("DNS 页头使用子导航而非标签，无账号时可以直接添加并隐藏不可用操作", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ ...index, accounts: [], zones: [] }))
+  await mount(dnsPage())
+  const path = container.querySelector('nav[aria-label="页面路径"]')!
+  expect(path.querySelector("a")?.getAttribute("href")).toBe("#overview")
+  expect(path.querySelector('[aria-current="page"]')?.textContent).toBe("DNS 管理")
+  const header = container.querySelector(".page-header")!
+  expect(container.querySelector('[role="tablist"]')).toBeNull()
+  expect(pages.filter((p) => p.parent?.hash === "#dns").map((p) => p.title)).toEqual(["服务商", "记录"])
+  expect(container.textContent).not.toContain("批量查询时间")
+  expect(container.textContent).not.toContain("同步域名")
+  expect(header.contains(button("添加账号"))).toBe(true)
+  await click("添加账号")
+  expect(document.querySelector("form#dns-account")).not.toBeNull()
+})
+
 test("DNS 管理进入域名列表，重名区域按本地编号区分，筛选后仅打开所选域名", async () => {
   const fetch = vi.fn(async (path: string) => Response.json(path === "/api/dns" ? index : otherPage))
   vi.stubGlobal("fetch", fetch)
   expect(pages.find((p) => p.hash === "#dns")?.title).toBe("DNS 管理")
-  await mount(<Dns channels={[channel]} revision={0} />)
+  await mount(dnsPage())
   expect(container.textContent).toContain("example.com #5")
   expect(container.textContent).toContain("example.com #6")
   expect(container.textContent).toContain("共 3 个域名")
-  expect(byLabel("管理解析 example.com #5 · 生产").textContent).toBe("管理解析")
+  expect(byLabel("管理解析 example.com #5 · 生产").tagName).toBe("BUTTON")
   expect(byLabel("查询时间 example.com #6 · 生产").textContent).toBe("查询时间")
   await change(byLabel("搜索域名或备注") as HTMLInputElement, "OTHER")
   expect(container.textContent).not.toContain("example.com")
-  await click("管理解析")
+  await act(() => byLabel("管理解析 other.example · 测试").click())
+  expect(window.scrollTo).toHaveBeenCalledWith(0, 0)
+  expect(button("返回域名列表")).toBeDefined()
+  expect(byLabel("搜索域名或备注")).toBeNull()
   expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/dns", "/api/dns/zones/7/records"])
   expect(container.textContent).toContain("192.0.2.2")
   expect(byLabel("选择域名").textContent).toContain("测试")
@@ -446,6 +486,20 @@ test("服务端预检失败可返回修改，再次确认后才重新提交，�
   expect(done).toHaveBeenCalledWith(expect.stringContaining("结果未确认"))
   expect(fetch).toHaveBeenCalledTimes(2)
 })
+test("页头同步只处理当前子页面筛选出的账号", async () => {
+  const fetch = vi.fn(async (path: string) => Response.json(path === "/api/dns" ? index : { count: 1 }))
+  vi.stubGlobal("fetch", fetch)
+  await mount(dnsPage("#dns/accounts"))
+  await change(byLabel("搜索账号") as HTMLInputElement, "生产")
+  await click("同步域名")
+  await mount(dnsPage())
+  await option("筛选账号", "测试")
+  await click("同步域名")
+  expect(fetch.mock.calls.map(([path]) => path).filter((path) => path.endsWith("/sync"))).toEqual([
+    "/api/dns/accounts/17/sync", "/api/dns/accounts/18/sync",
+  ])
+})
+
 test("同步逐账号执行，首个失败后继续同步并展示失败账号", async () => {
   let resolve!: (response: Response) => void
   const fetch = vi.fn(async (path: string) => {
@@ -454,7 +508,7 @@ test("同步逐账号执行，首个失败后继续同步并展示失败账号",
     return Response.json({ count: 3 })
   })
   vi.stubGlobal("fetch", fetch)
-  await mount(<Dns channels={[channel]} revision={0} />)
+  await mount(dnsPage())
   await click("同步域名")
   expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/dns", "/api/dns/accounts/17/sync"])
   await act(async () => resolve(Response.json({ message: "凭据过期" }, { status: 502 })))
@@ -472,10 +526,10 @@ test("首次读取解析后返回域名页会刷新快照计数并保留筛选�
     return Response.json(pageData)
   })
   vi.stubGlobal("fetch", fetch)
-  await mount(<Dns channels={[channel]} revision={0} />)
+  await mount(dnsPage())
   await change(byLabel("搜索域名或备注") as HTMLInputElement, "example.com")
-  await click("管理解析")
-  await click("域名管理")
+  await act(() => container.querySelector<HTMLElement>("tbody td:nth-child(2)")!.click())
+  await click("返回域名列表")
   expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/dns", "/api/dns/zones/5/records", "/api/dns"])
   expect(container.textContent).toContain("共 1 个域名")
   expect(byLabel("记录数 46").textContent).toBe("46")
@@ -486,8 +540,8 @@ test.each([{ zone_name: "moved.example" }, { account_id: 90 }, { account_revisio
   async (rebound) => {
     const fetch = vi.fn(async (path: string) => Response.json(path === "/api/dns" ? index : { ...pageData, ...rebound }))
     vi.stubGlobal("fetch", fetch)
-    await mount(<Dns channels={[channel]} revision={0} />)
-    await click("管理解析")
+    await mount(dnsPage())
+    await act(() => byLabel("管理解析 example.com #5 · 生产").click())
     expect(container.textContent).not.toContain("192.0.2.1")
     expect(button("添加记录")).toBeUndefined()
     expect(container.textContent).toContain("请选择要管理的域名")
@@ -547,23 +601,31 @@ test("长 TXT 仅折叠列表展示，编辑和确认保留全部空白与正文
   expect(document.querySelector(".dns-review")?.textContent).toContain(value + "a")
 })
 
-test("解析页首次打开首个域名，重新进入保留选择，失效时回到首个域名", async () => {
-  localStorage.removeItem("gateway.dns.zone")
-  let current = index
+test("解析从域名行进入，可切换域名，重新进入域名页不会自动读取记录", async () => {
   const fetch = vi.fn(async (path: string) =>
-    Response.json(path === "/api/dns" ? current : path.endsWith("/7/records") ? otherPage : pageData))
+    Response.json(path === "/api/dns" ? index : path.endsWith("/7/records") ? otherPage : pageData))
   vi.stubGlobal("fetch", fetch)
-  async function enter(key: number) {
-    await mount(<Dns key={key} channels={[channel]} revision={0} />)
-    await click("解析记录")
-    return fetch.mock.calls.at(-1)?.[0]
-  }
-  expect(await enter(1)).toBe("/api/dns/zones/5/records")
+  await mount(dnsPage())
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/dns"])
+  await act(() => byLabel("管理解析 example.com #5 · 生产").click())
+  expect(fetch.mock.calls.at(-1)?.[0]).toBe("/api/dns/zones/5/records")
   await option("选择域名", "other.example · 测试")
-  expect(await enter(2)).toBe("/api/dns/zones/7/records")
-  current = { ...index, zones: [zone] }
-  expect(await enter(3)).toBe("/api/dns/zones/5/records")
-  localStorage.removeItem("gateway.dns.zone")
+  expect(fetch.mock.calls.at(-1)?.[0]).toBe("/api/dns/zones/7/records")
+  await mount(dnsPage("#dns/accounts"))
+  expect(byLabel("搜索账号")).not.toBeNull()
+  await mount(dnsPage())
+  expect(container.querySelector(".dns-zones")).not.toBeNull()
+  expect(fetch.mock.calls.filter(([path]) => path.endsWith("/records"))).toHaveLength(2)
+})
+
+test("记录子页展示变更历史，不挂载账号操作或发起解析请求", async () => {
+  const fetch = vi.fn(async (path: string) => Response.json(path === "/api/dns" ? index : { total: 0, items: [] }))
+  vi.stubGlobal("fetch", fetch)
+  await mount(dnsPage("#dns/changes"))
+  expect(byLabel("搜索域名、账号或主机记录")).not.toBeNull()
+  expect(button("同步域名")).toBeUndefined()
+  expect(button("添加账号")).toBeUndefined()
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/dns", expect.stringMatching(/^\/api\/dns\/changes\?/)])
 })
 
 test("仅选定域名按搜索结果勾选，重新获取不自动选入新域名", async () => {
@@ -641,10 +703,10 @@ test("批量查询覆盖筛选出的所有分页，跳过手动日期，完成�
     }))] })
   })
   vi.stubGlobal("fetch", fetch)
-  await mount(<Dns channels={[channel]} revision={0} />)
+  await mount(dnsPage())
   await change(byLabel("搜索域名或备注") as HTMLInputElement, ".site.example")
   vi.useFakeTimers()
-  await click("批量查询时间")
+  await batchAction("批量查询时间")
   const [path, request] = fetch.mock.calls[1]
   expect(path).toBe("/api/dns/zones/registration")
   expect(request.method).toBe("POST")
@@ -665,15 +727,27 @@ test("新导入的域名正在查询时可以一键提交其他域名", async ()
   const fetch = vi.fn(async (path: string, _opts: RequestInit) =>
     Response.json(path === "/api/dns" ? data : { queued: 1 }))
   vi.stubGlobal("fetch", fetch)
-  await mount(<Dns channels={[channel]} revision={0} />)
+  await mount(dnsPage())
   expect(container.textContent).toContain("剩余 1 个域名")
-  await click("批量查询时间")
+  await batchAction("批量查询时间")
   expect(json(fetch.mock.calls[1][1])).toEqual({ ids: [7] })
-  const progress = container.querySelector<HTMLButtonElement>(".dns-batch-registration")!
+  const progress = await menuItem(button("批量操作"), "批量查询中…")
   expect(progress.textContent).toContain("批量查询中…")
   expect(progress.getAttribute("aria-disabled")).toBe("true")
   await act(() => progress.click())
   expect(fetch.mock.calls.filter(([path]) => path === "/api/dns/zones/registration")).toHaveLength(1)
+})
+
+test("域名列表只展示到期时间，不显示注册时间", async () => {
+  const zones = [{ ...zone, registered_at: 1600000000, expires_at: 2000000000 }]
+  vi.stubGlobal("fetch", async () => Response.json({ ...index, zones }))
+  await mount(dnsPage())
+  const table = container.querySelector("table")!
+  expect(table.querySelector("thead")?.textContent).not.toContain("注册时间")
+  expect(table.querySelector("tbody")?.textContent).not.toContain("注册")
+  expect(table.querySelectorAll("tbody time")).toHaveLength(1)
+  expect(table.querySelector("tbody time")?.textContent).toMatch(/^2033-/)
+  expect(table.querySelectorAll("tbody td")).toHaveLength(table.querySelectorAll("thead th").length)
 })
 
 test("域名到期时间先排序再分页，未知时间始终在最后，支持恢复原顺序", async () => {
@@ -681,7 +755,7 @@ test("域名到期时间先排序再分页，未知时间始终在最后，支�
     ...zone, id: 40 + i, name: "site-" + i + ".example", expires_at: i === 0 ? null : 2000000000 - i * 86400,
   }))
   vi.stubGlobal("fetch", async () => Response.json({ ...index, zones }))
-  await mount(<Dns channels={[channel]} revision={0} />)
+  await mount(dnsPage())
   const first = () => container.querySelector("tbody tr td button")?.textContent
   const sort = async (direction: string) => {
     await act(() => container.querySelector<HTMLButtonElement>("thead .dns-expiry-sort")!.click())
@@ -707,9 +781,9 @@ test("批量开启按所有筛选页选择并排除已开启、缺少日期、�
   const fetch = vi.fn(async (path: string, _opts: RequestInit) =>
     Response.json(path === "/api/dns" ? data : { updated: 20, skipped: 0 }))
   vi.stubGlobal("fetch", fetch)
-  await mount(<Dns channels={[channel]} revision={0} />)
+  await mount(dnsPage())
   await change(byLabel("搜索域名或备注") as HTMLInputElement, "site-")
-  await click("批量提醒")
+  await batchAction("批量提醒")
   expect(document.body.textContent).toContain("已选 24 / 24")
   expect(document.body.textContent).toContain("2 个域名缺少到期时间或未开启账号通知")
   await act(() => document.querySelectorAll<HTMLElement>('.dns-import-list [role="checkbox"]')[3].click())
@@ -728,8 +802,8 @@ test("批量开启按所有筛选页选择并排除已开启、缺少日期、�
 test("批量提醒搜索时标明隐藏的勾选项，可以只保留结果中的勾选", async () => {
   const zones = index.zones.map((z) => ({ ...z, expires_at: 2000000000 }))
   vi.stubGlobal("fetch", async () => Response.json({ ...index, zones }))
-  await mount(<Dns channels={[channel]} revision={0} />)
-  await click("批量提醒")
+  await mount(dnsPage())
+  await batchAction("批量提醒")
   await change(byLabel("搜索域名或账号") as HTMLInputElement, "other")
   expect(document.body.textContent).toContain("搜索结果外已选 2 个")
   await click("取消勾选这 2 个")
@@ -744,8 +818,8 @@ test("批量关闭包含已暂停的提醒，不修改原来就关闭的域名",
   const fetch = vi.fn(async (path: string, _opts: RequestInit) =>
     Response.json(path === "/api/dns" ? data : { updated: 2, skipped: 0 }))
   vi.stubGlobal("fetch", fetch)
-  await mount(<Dns channels={[channel]} revision={0} />)
-  await click("批量提醒")
+  await mount(dnsPage())
+  await batchAction("批量提醒")
   await click("关闭提醒")
   expect(document.body.textContent).toContain("将关闭 2 个提醒")
   await click("确认关闭")
@@ -756,4 +830,41 @@ test("批量关闭包含已暂停的提醒，不修改原来就关闭的域名",
       { id: 7, revision: 7, account_revision: 13 },
     ],
   })
+})
+
+test("分组筛选折叠后显示条件数，重置后恢复所有域名", async () => {
+  vi.stubGlobal("fetch", async () => Response.json(index))
+  await mount(dnsPage())
+  expect(byLabel("筛选分组")).toBeNull()
+  await click("筛选")
+  await option("筛选分组", "未分组")
+  expect(container.textContent).toContain("共 1 个域名")
+  await click("筛选 (1)")
+  expect(byLabel("筛选分组")).toBeNull()
+  expect(container.textContent).toContain("other.example")
+  await click("筛选 (1)")
+  await click("重置筛选")
+  expect(container.textContent).toContain("共 3 个域名")
+})
+
+test("域名行内菜单只打开域名设置，不触发解析读取", async () => {
+  const fetch = vi.fn(async () => Response.json(index))
+  vi.stubGlobal("fetch", fetch)
+  await mount(dnsPage())
+  const item = await menuItem(byLabel("example.com #5 · 生产 的更多操作"), "域名设置")
+  await act(() => item.click())
+  expect(document.querySelector("form#dns-group")).not.toBeNull()
+  expect(container.querySelector(".dns-zones")).not.toBeNull()
+  expect(button("返回域名列表")).toBeUndefined()
+  expect(fetch).toHaveBeenCalledOnce()
+})
+
+test("勾选解析记录不打开编辑表单，点击记录名称可单独编辑", async () => {
+  vi.stubGlobal("fetch", async () => Response.json(pageData))
+  await mount(renderRecords(5))
+  await act(() => byLabel("选择 www A 记录").click())
+  expect(container.textContent).toContain("已选 1 /")
+  expect(document.querySelector("form#dns-record")).toBeNull()
+  await act(() => container.querySelector<HTMLElement>("tbody td:nth-child(2)")!.click())
+  expect(input("value").value).toBe(row.value)
 })

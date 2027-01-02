@@ -133,6 +133,21 @@ impl Hook {
     }
 }
 
+pub async fn active_channel(
+    db: &Transaction<'_>,
+    hash: &str,
+    revision: i64,
+) -> Result<Option<i64>> {
+    Ok(db
+        .query_opt(
+            "SELECT channel_id FROM hooks WHERE key_hash=$1 AND enabled AND revision=$2",
+            &[&hash, &revision],
+        )
+        .await?
+        .ok_or(Error(StatusCode::NOT_FOUND, "Webhook 不存在或已变更"))?
+        .try_get(0)?)
+}
+
 impl Db {
     pub async fn check_hook(&self, hook: Hook) -> Result<()> {
         self.read(async move |db| {

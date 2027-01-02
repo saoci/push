@@ -21,7 +21,7 @@
 .public-status .brand {
   margin-right: auto;
 }
-.public-status time {
+.public-status :is(time, .status-updated) {
   flex-shrink: 0;
   font-size: 13px;
 }
@@ -163,10 +163,10 @@
   transform: rotate(-90deg);
 }
 .status-toggle svg,
-.status-toggle span {
+.status-toggle :is(span, .status-count) {
   flex: none;
 }
-.status-toggle span {
+.status-toggle :is(span, .status-count) {
   margin-left: auto;
   font-weight: 400;
   font-size: 13px;
@@ -195,7 +195,7 @@
   overflow-wrap: anywhere;
   margin-right: auto;
 }
-.status-service > span {
+.status-service > :is(span, .status-rate) {
   flex: none;
   font-size: 13px;
 }
@@ -320,7 +320,7 @@
     font-size: 18px;
     gap: 6px;
   }
-  .public-status time {
+  .public-status :is(time, .status-updated) {
     font-size: 12px;
   }
   .status-services,
@@ -341,7 +341,7 @@
   .status-service {
     gap: 6px;
   }
-  .status-service > span {
+  .status-service > :is(span, .status-rate) {
     font-size: 12px;
   }
   .status-rate {
@@ -361,4 +361,12 @@
     flex-basis: 100%;
     text-align: center;
   }
+}
+.status-filters strong:has(.skeleton-line) {
+  display: flex;
+  align-items: center;
+  height: 1.2em;
+}
+[aria-busy="true"] .status-rate {
+  margin-left: auto;
 }

@@ -3,7 +3,7 @@ import { Badge, Button, Checkbox, Empty, Input, LayerCard, LayerDialog as Dialog
 import { ArrowsClockwise, Key, PencilSimple, Plus, Trash } from "@phosphor-icons/react"
 import { api, reason, useRemote, type Channel } from "../api"
 import { Alert, ChannelName, timestamp } from "./Common"
-import { RowLoading } from "./Loading"
+import { ChannelRows } from "./PageLoading"
 import { OneTimeKey } from "./Secrets"
 
 interface Permissions {
@@ -118,8 +118,11 @@ export function TokenManager({ channels }: { channels: Channel[] }) {
         <LayerCard.Primary className="flush">
           <Alert text={error} />
           {!data?.length && !error && (
-            loading ? <RowLoading label="正在加载应用令牌" rows={1} /> : (
+            loading && !data ? (
+              <div role="status" aria-label="正在加载应用令牌" aria-busy="true"><ChannelRows kind="tokens" /></div>
+            ) : (
               <Empty
+                className="panel-empty"
                 size="sm"
                 icon={<Key size={24} />}
                 title="暂无应用令牌"

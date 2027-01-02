@@ -211,6 +211,40 @@ async fn input_formats_search_pagination_and_stats() {
 }
 
 #[tokio::test]
+async fn named_fanout_preserves_request_order_and_rejects_missing_channels_atomically() {
+    let site = Site::new(false).await;
+    for name in ["first", "second"] {
+        site.call(
+            "POST",
+            "/api/channels",
+            json!({"name":name,"kind":"websocket","secret":format!("private-websocket-key-for-{name}"),"enabled":true}),
+            201,
+        )
+        .await;
+    }
+    site.call(
+        "POST",
+        "/push",
+        json!({"content":"invalid","channels":["second","missing","first"]}),
+        404,
+    )
+    .await;
+    assert_eq!(site.list().await["total"], 0);
+    let result = site
+        .call(
+            "POST",
+            "/push",
+            json!({"content":"ordered","channels":["second","first","second"],"async":true}),
+            202,
+        )
+        .await;
+    let items = result["results"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["channel"], "second");
+    assert_eq!(items[1]["channel"], "first");
+}
+
+#[tokio::test]
 async fn invalid_fanout_is_atomic() {
     let site = Site::new(false).await;
     for body in [

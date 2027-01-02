@@ -9,3 +9,6 @@ dns.key
 .env
 .env.*
 .DS_Store
+AGENTS.md
+PLANS.md
+backend/CONVENTIONS.md

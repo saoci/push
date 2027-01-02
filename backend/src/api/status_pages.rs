@@ -1,6 +1,5 @@
 use super::*;
 use crate::store::monitors::pages::{self, Page};
-use axum::response::IntoResponse;
 use serde_json::Value;
 
 pub async fn list(State(app): State<Shared>) -> Result<Json<Vec<Value>>> {
@@ -88,7 +87,7 @@ pub async fn shell(
         .read(async move |db| pages::published(db, &slug).await)
         .await?;
     *req.uri_mut() = axum::http::Uri::from_static("/status");
-    let mut response = crate::assets(req).await.into_response();
+    let mut response = system::assets(req);
     if !published {
         *response.status_mut() = StatusCode::NOT_FOUND;
     }

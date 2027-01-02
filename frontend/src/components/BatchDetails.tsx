@@ -3,7 +3,7 @@ import { Badge, Button, Checkbox, LayerDialog as Dialog } from "@cloudflare/kumo
 import { api, reason, useRemote, type Batch, type Counts, type Message } from "../api"
 import { Alert, ChannelName, StatusBadge, timestamp } from "./Common"
 import { CopyValue } from "./Secrets"
-import { RowLoading } from "./Loading"
+import { Line, RowLoading } from "./Loading"
 import { TextAction } from "./TextAction"
 
 export function BatchState({ counts }: { counts: Counts }) {
@@ -85,7 +85,16 @@ export function BatchDialog({ uuid, refresh, open, close, inspect, data, loading
         <Dialog.Body>
           <div className="fields">
             <Alert text={error || problem} />
-            {loading && !data && <RowLoading label="正在加载批次" />}
+            {loading && !data && (
+              <>
+                <Line width="55%" />
+                <div className="inline-item">
+                  成功 <Line width={28} /> · 未确认成功 <Line width={28} />
+                </div>
+                <CopyValue label="批次 UUID" value={uuid} />
+                <RowLoading label="正在加载批次" />
+              </>
+            )}
             {data && first && (
               <>
                 <div>

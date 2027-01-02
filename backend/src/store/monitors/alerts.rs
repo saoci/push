@@ -60,6 +60,16 @@ pub async fn reserve_alert(
     Ok(Some((id, batch)))
 }
 
+pub async fn finish_alert(db: &Transaction<'_>, id: i64, success: bool) -> Result<()> {
+    let status = if success { "success" } else { "failed" };
+    db.execute(
+        "UPDATE monitor_alerts SET status=$1 WHERE id=$2",
+        &[&status, &id],
+    )
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

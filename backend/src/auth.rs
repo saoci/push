@@ -1,13 +1,18 @@
-use crate::{App, Error, Result, Shared, internal};
+use crate::{
+    App, Error, Result, Shared, internal,
+    store::{hooks, tokens},
+};
 use axum::{
-    Json,
     extract::{Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::Next,
-    response::{IntoResponse, Response},
+    response::Response,
 };
-use serde_json::{Value, json};
-use std::{collections::VecDeque, sync::Mutex, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, MutexGuard},
+    time::Instant,
+};
 use subtle::ConstantTimeEq;
 
 pub const DENIED: Error = Error(StatusCode::UNAUTHORIZED, "令牌无效或会话已过期");
@@ -51,7 +56,7 @@ impl Auth {
         let mut file = options.open(path)?;
         file.write_all(auth.admin.as_bytes())?;
         file.sync_all()?;
-        println!("ADMIN_TOKEN={}", auth.admin);
+        println!("Administrator token saved to DATA_DIR/admin.token");
         Ok(auth)
     }
 
@@ -65,8 +70,18 @@ impl Auth {
         })
     }
 
+    fn sessions(&self) -> MutexGuard<'_, VecDeque<Session>> {
+        self.sessions.lock().unwrap_or_else(|poisoned| {
+            // After an interrupted mutation, require every client to log in again.
+            let mut sessions = poisoned.into_inner();
+            sessions.clear();
+            self.sessions.clear_poison();
+            sessions
+        })
+    }
+
     pub fn valid(&self, id: &str) -> bool {
-        self.sessions.lock().unwrap().iter().any(|s| {
+        self.sessions().iter().any(|s| {
             bool::from(s.id.as_bytes().ct_eq(id.as_bytes())) && s.created.elapsed().as_secs() < TTL
         })
     }
@@ -77,7 +92,7 @@ impl Auth {
         let cookie = format!(
             "gateway_sid={id}; Path=/api; SameSite=Strict; HttpOnly; Max-Age={TTL}{secure}"
         );
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions();
         if sessions.len() >= 16 {
             sessions.pop_front();
         }
@@ -89,11 +104,20 @@ impl Auth {
         Ok(cookie)
     }
 
+    pub fn login(&self, headers: &HeaderMap, secure: bool) -> Result<String> {
+        let token = credential(headers).ok_or(DENIED)?;
+        if !bool::from(token.as_bytes().ct_eq(self.admin.as_bytes())) {
+            return Err(DENIED);
+        }
+        self.issue(Login::Token, secure)
+    }
+
+    pub fn revoke(&self, id: &str) {
+        self.sessions().retain(|s| s.id != id);
+    }
+
     pub fn revoke_github(&self) {
-        self.sessions
-            .lock()
-            .unwrap()
-            .retain(|s| s.login != Login::Github);
+        self.sessions().retain(|s| s.login != Login::Github);
     }
 }
 
@@ -117,19 +141,6 @@ pub fn digest(key: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-fn bearer(headers: &HeaderMap, expected: &str) -> Result<()> {
-    let value = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or(DENIED)?;
-    if value.as_bytes().ct_eq(expected.as_bytes()).into() {
-        Ok(())
-    } else {
-        Err(DENIED)
-    }
 }
 
 pub fn cookie<'a>(headers: &'a HeaderMap, prefix: &str) -> Option<&'a str> {
@@ -159,46 +170,6 @@ pub fn verify(app: &App, headers: &HeaderMap) -> Result<()> {
 pub async fn admin(State(app): State<Shared>, req: Request, next: Next) -> Result<Response> {
     verify(&app, req.headers())?;
     Ok(next.run(req).await)
-}
-
-pub async fn login(State(app): State<Shared>, headers: HeaderMap) -> Result<Response> {
-    if !app.db.login_methods(false).await?.token_login {
-        return Err(Error(
-            StatusCode::FORBIDDEN,
-            "密码登录已关闭，请使用 GitHub 登录",
-        ));
-    }
-    bearer(&headers, &app.auth.admin)?;
-    let secure = headers
-        .get(header::ORIGIN)
-        .is_some_and(|v| v.as_bytes().starts_with(b"https://"));
-    let cookie = app.auth.issue(Login::Token, secure)?;
-    Ok(([(header::SET_COOKIE, cookie)], session_info()).into_response())
-}
-
-pub async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Result<Response> {
-    let id = session_id(&headers)?;
-    app.auth.sessions.lock().unwrap().retain(|s| s.id != id);
-    Ok((
-        [(
-            header::SET_COOKIE,
-            "gateway_sid=; Path=/api; SameSite=Strict; HttpOnly; Max-Age=0",
-        )],
-        StatusCode::NO_CONTENT,
-    )
-        .into_response())
-}
-
-fn session_info() -> Json<Value> {
-    Json(json!({"version":env!("GATEWAY_VERSION")}))
-}
-
-pub async fn session(State(app): State<Shared>, headers: HeaderMap) -> Response {
-    if verify(&app, &headers).is_ok() {
-        session_info().into_response()
-    } else {
-        StatusCode::NO_CONTENT.into_response()
-    }
 }
 
 // Scope is checked inside the same transaction as fan-out and record creation.
@@ -257,7 +228,7 @@ impl Scope {
         let channel_id = match self {
             Self::All => None,
             Self::Named(hash) => {
-                let token = crate::store::tokens::active(db, hash).await?;
+                let token = tokens::active(db, hash).await?;
                 let allowed = match action {
                     Action::Send => token.can_send,
                     Action::Status => token.can_status,
@@ -271,38 +242,18 @@ impl Scope {
                 token.channel_id
             }
             Self::Global(hash) => {
-                db.query_opt("SELECT 1 FROM push_token WHERE hash=$1", &[hash])
-                    .await?
-                    .ok_or(DENIED)?;
+                tokens::verify_push_token(db, hash).await?;
                 None
             }
             Self::Fixed(id) => Some(*id),
-            Self::Hook { hash, revision } => db
-                .query_opt(
-                    "SELECT channel_id FROM hooks WHERE key_hash=$1 AND enabled AND revision=$2",
-                    &[hash, revision],
-                )
-                .await?
-                .ok_or(Error(StatusCode::NOT_FOUND, "Webhook 不存在或已变更"))?
-                .try_get(0)?,
-            Self::Channel(hash) => Some(
-                db.query_opt(
-                    "SELECT id FROM channels WHERE token_hash=$1 AND enabled",
-                    &[hash],
-                )
-                .await?
-                .ok_or(DENIED)?
-                .try_get(0)?,
-            ),
+            Self::Hook { hash, revision } => hooks::active_channel(db, hash, *revision).await?,
+            Self::Channel(hash) => Some(tokens::channel_for_token(db, hash).await?),
         };
         if !matches!(self, Self::All | Self::Fixed(_)) {
             limits.check((self.namespace(), legacy_status), quota)?;
         }
         if let Self::Named(hash) = self {
-            db.execute(
-                "UPDATE named_tokens SET last_used_at=$2 WHERE hash=$1 AND last_used_at IS DISTINCT FROM $2",
-                &[hash, &crate::store::now()],
-            ).await?;
+            tokens::mark_used(db, hash).await?;
         }
         Ok(Grant {
             channel_id,

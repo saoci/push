@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from "react"
 import { Badge, Banner, Collapsible, createKumoToastManager, Tooltip } from "@cloudflare/kumo"
-import { Envelope, PlugsConnected, Stack, Tray, WebhooksLogo } from "@phosphor-icons/react"
+import {
+  CheckCircleIcon, CircleHalfIcon, ClockCountdownIcon, Envelope, HourglassIcon,
+  PlugsConnected, QuestionIcon, Stack, Tray, WebhooksLogo, XCircleIcon,
+} from "@phosphor-icons/react"
 import bark from "../logos/bark.png"
 import dingtalk from "../logos/dingtalk.svg"
 import discord from "../logos/discord.svg"
@@ -82,23 +85,39 @@ const variants = {
   pending: "secondary",
   queued: "info",
 } as const
+const statusIcons = {
+  success: CheckCircleIcon,
+  failed: XCircleIcon,
+  unknown: QuestionIcon,
+  partial: CircleHalfIcon,
+  pending: HourglassIcon,
+  queued: ClockCountdownIcon,
+}
 
-export function ChannelName({ kind, name }: { kind: Kind; name?: string }) {
+export function ChannelName({ kind, name, showLogo = true }: { kind: Kind; name?: string; showLogo?: boolean }) {
   return (
     <Tooltip content={name || types[kind]} render={<span className="inline-item channel-name" />}>
-      <ChannelLogo kind={kind} />
+      {showLogo && <ChannelLogo kind={kind} />}
       <span className="truncate-text">{name || types[kind]}</span>
     </Tooltip>
   )
 }
 
-export function StatusBadge({ message }: { message: Message }) {
+export function StatusBadge({ message, iconOnly }: { message: Message; iconOnly?: boolean }) {
   const status = message.failure_kind ?? message.status
   const style = status === "rejected" ? "failed" : status
+  const label = statusLabels[status]
+  if (iconOnly) {
+    return (
+      <Tooltip content={label} render={<span role="img" tabIndex={0} aria-label={label} className="inline-flex rounded-full" />}>
+        <Badge icon={statusIcons[style]} variant={variants[style]} className="size-5 justify-center p-0">{null}</Badge>
+      </Tooltip>
+    )
+  }
   return (
     <Badge className="gateway-badge" variant={variants[style]}>
       <span className={"dot " + style} />
-      {statusLabels[status]}
+      {label}
     </Badge>
   )
 }
@@ -115,19 +134,20 @@ export function notify(title: string, description?: string) {
 
 interface DisclosureProps {
   title: string
-  children: ReactNode
+  disabled?: boolean
+  children?: ReactNode
   className?: string
   open?: boolean
   onOpenChange?: (open: boolean) => void
   keepMounted?: boolean
 }
 
-export function Disclosure({ title, children, className, open, onOpenChange, keepMounted }: DisclosureProps) {
+export function Disclosure({ title, children, className, disabled, open, onOpenChange, keepMounted }: DisclosureProps) {
   const [expanded, setExpanded] = useState(false)
   const visible = open ?? expanded
   const toggle = onOpenChange ?? setExpanded
   return (
-    <Collapsible.Root open={visible} onOpenChange={toggle} className={className}>
+    <Collapsible.Root open={visible} onOpenChange={toggle} className={className} disabled={disabled}>
       <Collapsible.DefaultTrigger>{title}</Collapsible.DefaultTrigger>
       <Collapsible.Panel
         className="extra"

@@ -97,6 +97,60 @@ async fn administration_requires_a_session_and_rejects_local_targets_by_default(
 }
 
 #[tokio::test]
+async fn summary_aggregates_checks_across_monitors_at_local_day_boundaries() {
+    let site = Site::new(false).await;
+    let path = "/api/monitors/summary?edges=";
+    for edges in ["", "1", "0,0", "1,0", "0,93601", "a,b"] {
+        site.call("GET", &format!("{path}{edges}"), Value::Null, 400)
+            .await;
+    }
+    let start = store::now() / 3600 * 3600 - 4 * 86400;
+    let edges = [
+        start,
+        start + 23 * 3600,
+        start + 48 * 3600,
+        start + 72 * 3600,
+    ];
+    let url = format!("{path}{},{},{},{}", edges[0], edges[1], edges[2], edges[3]);
+    let summary = site.call("GET", &url, Value::Null, 200).await;
+    assert_eq!(summary["days"], json!([[0, 0], [0, 0], [0, 0]]));
+    for name in ["one", "two"] {
+        site.call(
+            "POST",
+            MONITORS,
+            json!({"kind":"heartbeat","name":name}),
+            201,
+        )
+        .await;
+    }
+    site.db
+        .run(async |db| {
+            db.execute(
+                "INSERT INTO monitor_stats(monitor_id,period,start,successes,total)
+             VALUES (1,3600,$1,1,2), (2,3600,$1,3,3), (1,86400,$1,1,2),
+                    (2,3600,$2,0,1), (2,3600,$3,1,1)",
+                &[&start, &edges[1], &edges[3]],
+            )
+            .await?;
+            db.execute(
+                "INSERT INTO monitor_checks(monitor_id,at,ok)
+             VALUES (1,$1,true), (1,$2,false)",
+                &[&start, &(start + 1800)],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let summary = site.call("GET", &url, Value::Null, 200).await;
+    assert_eq!(summary["unknown"], 2);
+    assert_eq!(summary["days"], json!([[4, 5], [0, 1], [0, 0]]));
+    let url = format!("{path}{start},{},{}", start + 1800, start + 3600);
+    let summary = site.call("GET", &url, Value::Null, 200).await;
+    assert_eq!(summary["days"], json!([[1, 1], [3, 4]]));
+}
+
+#[tokio::test]
 async fn maintenance_is_public_but_rules_are_private_and_preview_has_no_side_effects() {
     let site = Site::new(false).await;
     let at = dispatch::reply(&site, "GET", "/api/status", "", Value::Null, 200).await["at"]

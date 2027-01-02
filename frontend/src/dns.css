@@ -2,61 +2,57 @@
   container: dns / inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
+  gap: 24px;
 }
-.dns-view .dns-tabs-list {
-  height: auto;
-  gap: 25px;
-  padding: 0;
-  border-color: var(--line);
+@media (max-width: 720px) {
+  .dns-view {
+    gap: 16px;
+  }
 }
-.dns-tabs-list [role="tab"] {
-  padding: 7px 3px 9px;
-  font-weight: 400;
-}
-.dns-tabs-list [aria-selected="true"] {
-  font-weight: 500;
-  color: var(--blue);
-}
-.dns-panel,
-.dns-panel .dns-body {
-  min-width: 0;
-  border-radius: 10px;
-}
-.dns-panel .dns-body {
-  padding: 20px;
-  gap: 17px;
+@media (max-width: 370px) {
+  .workspace[data-page^="dns"] .page-actions button {
+    padding-inline: 8px;
+  }
+  .workspace[data-page^="dns"] .page-actions button:first-child:not(:only-child) svg {
+    display: none;
+  }
 }
 .dns-toolbar,
 .dns-actions {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 12px;
 }
 .dns-toolbar {
+  width: 100%;
   flex-wrap: wrap;
   row-gap: 10px;
 }
-.dns-toolbar > * {
+.dns-toolbar > *,
+.dns-toolbar .list-search input {
   min-width: 0;
   max-width: 100%;
 }
-.dns-spacer {
-  flex: 1 0 0;
+.dns-toolbar .list-search {
+  width: min(320px, 100%);
 }
-.dns-toolbar .dns-search {
-  width: 238px;
-  max-width: 100%;
-}
-.dns-toolbar .dns-search input {
-  min-width: 0;
+.dns-zone-toolbar .list-search {
+  width: min(400px, 100%);
 }
 .dns-toolbar button[role="combobox"] {
   max-width: min(200px, 100%);
 }
+.dns-zone-toolbar button[role="combobox"] {
+  width: 164px;
+}
+.dns-spacer {
+  flex: 1 0 0;
+}
 .dns-toolbar button.dns-picker {
-  max-width: min(320px, 100%);
+  width: min(320px, 100%);
+  max-width: 100%;
   padding-right: 32px;
+  font-weight: 500;
 }
 .dns-picker .truncate-text {
   display: block;
@@ -68,10 +64,20 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.workspace .dns-record-tools {
+  display: grid;
+  width: 100%;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.dns-options-row,
+.dns-view .flush > :is([role="status"], [role="alert"]):not(.pending-table) {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
 .dns-actions {
-  gap: 24px;
-  justify-content: space-between;
-  max-width: 155px;
+  gap: 8px;
+  justify-content: flex-end;
 }
 .dns-table .text-action {
   white-space: nowrap;
@@ -83,31 +89,73 @@
   text-decoration: none;
 }
 .dns-table :is(th, td) {
-  text-align: left;
   vertical-align: middle;
-  padding: 10px 13px;
-  border-bottom: 1px solid var(--line);
+  text-align: left;
 }
 .dns-table th {
-  background: var(--color-kumo-tint);
-  font-weight: 500;
-  color: var(--muted);
   white-space: nowrap;
+  font-weight: 600;
 }
 .dns-table td {
   overflow-wrap: anywhere;
   white-space: normal;
-  height: 52px;
+}
+.dns-table .dns-name {
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-weight: 500;
+  justify-content: flex-start;
+  padding: 0;
+}
+.dns-zones th:nth-child(2),
+.dns-zones th:nth-child(4) {
+  width: 21%;
+}
+.dns-zones th:nth-child(3) {
+  width: 14%;
+}
+.dns-zones .dns-zone-count {
+  text-align: right;
+  width: 90px;
+  font-variant-numeric: tabular-nums;
 }
 .dns-table :is(th, td):last-child {
-  width: 15%;
+  width: 116px;
+  text-align: right;
 }
-.dns-records :is(th, td):first-child {
-  width: 34px;
+.dns-zones time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.dns-error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.dns-warning {
+  color: var(--warning);
+}
+.dns-zones :is(.dns-warning, .dns-error) time {
+  color: inherit;
+}
+.dns-accounts th:nth-child(3) {
+  width: 100px;
+}
+.dns-accounts th:nth-child(5),
+.dns-history th:first-child {
+  width: 194px;
+}
+.dns-records th:first-child {
+  width: 48px;
   padding-right: 0;
 }
-.dns-records td:nth-child(4) {
-  width: 35%;
+.dns-records th:nth-child(2) {
+  width: 18%;
+}
+.dns-records th:nth-child(4) {
+  width: 34%;
 }
 .dns-value-preview {
   display: -webkit-box;
@@ -115,22 +163,27 @@
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
-.dns-small {
-  display: none;
-}
-.dns-error {
-  color: var(--text-color-kumo-danger);
-  overflow-wrap: anywhere;
-}
-.dns-pager {
-  gap: 10px;
-  flex-wrap: wrap;
-}
 .dns-record-zone {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 12px;
+}
+.dns-small,
+.dns-zone-toolbar .dns-expiry-sort {
+  display: none;
+}
+.dns-expiry-sort {
+  gap: 5px;
+  white-space: nowrap;
+  padding: 0;
+  height: auto;
+  font: inherit;
+  color: inherit;
+}
+.dns-expiry-sort:hover,
+.dns-expiry-sort:not([data-direction="none"]) {
+  color: var(--ink);
 }
 .dns-form-row {
   display: grid;
@@ -151,7 +204,7 @@
   width: 100%;
 }
 .dns-form .muted {
-  font-size: 13px;
+  font-size: 14px;
 }
 @media (max-width: 620px) {
   .dns-form,
@@ -185,28 +238,45 @@
 .dns-diff dt {
   color: var(--muted);
 }
+@container dns (max-width: 1080px) {
+  .dns-table :is(th, td) {
+    padding-inline: 10px;
+  }
+  .dns-table :is(th, td):last-child {
+    width: 96px;
+  }
+  .dns-zones .dns-zone-count {
+    width: 70px;
+  }
+  .dns-accounts th:nth-child(5),
+  .dns-history th:first-child {
+    width: 168px;
+  }
+  .dns-toolbar .list-search {
+    flex: 1 1 240px;
+    max-width: 370px;
+  }
+}
 @container dns (max-width: 850px) {
-  .dns-view .dns-tabs-list {
-    gap: 10px;
-    justify-content: space-between;
-  }
-  .dns-tabs-list [role="tab"] {
-    padding-inline: 0;
-  }
-  .dns-panel .dns-body {
-    padding: 12px;
-  }
   .dns-toolbar {
-    gap: 7px;
+    gap: 8px;
   }
   .dns-toolbar > button:not(.dns-picker) {
     padding-inline: 8px;
   }
+  .dns-toolbar .list-search {
+    max-width: none;
+  }
   .dns-spacer {
     display: none;
   }
-  .dns-toolbar .dns-search {
-    width: 100%;
+  .dns-record-header .dns-spacer {
+    display: block;
+  }
+  .dns-zone-toolbar .dns-expiry-sort {
+    display: inline-flex;
+    height: 32px;
+    font-size: 14px;
   }
   .dns-table,
   .dns-table tbody {
@@ -221,8 +291,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px 12px;
-    padding: 12px 0;
-    border-bottom: 1px solid var(--line);
+    padding: 12px 16px;
   }
   .dns-table tbody tr td:nth-child(n) {
     min-width: 0;
@@ -231,15 +300,17 @@
     height: auto;
     padding: 0;
     border: 0;
+    text-align: left;
   }
   .dns-table:not(.dns-records) tbody tr td:first-child {
     width: 100%;
-    font-weight: 600;
+    font-weight: 500;
   }
   .dns-records td:nth-child(2) {
-    font-weight: 600;
+    font-weight: 500;
   }
-  .dns-records tbody tr td:nth-child(4) {
+  .dns-records tbody tr td:nth-child(4),
+  .dns-history tbody tr td:nth-child(2) {
     width: 100%;
   }
   .dns-table td:last-child {
@@ -247,60 +318,95 @@
   }
   .dns-table:is(.dns-zones, .dns-accounts) tbody tr td:first-child {
     order: -2;
-    flex: 1 0 calc(100% - 120px);
+    flex: 1 0 calc(100% - 100px);
     width: auto;
   }
   .dns-table:is(.dns-zones, .dns-accounts) tbody tr td:last-child {
     order: -1;
   }
-  .dns-zones td:nth-child(7)::after {
+  .dns-zones td.dns-zone-count::after {
     content: " 条解析";
   }
-  .dns-history tbody tr td:nth-child(2) {
-    width: 100%;
-  }
-  .dns-history td:nth-child(2) p {
+  :is(.dns-history, .dns-zones) td:nth-child(2) p {
     display: inline;
     margin-left: 8px;
+  }
+  .pending-subline {
+    display: none;
+  }
+  .pending-table .dns-table td:is(.dns-zone-count, :has(.dns-small)) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
   }
   .dns-small {
     display: inline;
     color: var(--muted);
   }
-  .dns-actions {
-    gap: 12px;
+  .dns-zones tbody tr td:nth-child(4) {
+    order: 1;
+    width: 100%;
+  }
+  .dns-zones td:nth-child(4) p {
+    display: inline-block;
+    margin-left: 8px;
   }
 }
-@container dns (max-width: 540px) {
-  .dns-toolbar:has(.dns-search) {
+@container dns (max-width: 660px) {
+  .dns-toolbar:has(.list-search),
+  .dns-record-header {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .dns-toolbar .dns-search,
-  .dns-toolbar:not(.dns-record-filter) > :nth-child(2):has(+ .dns-spacer),
+  .dns-toolbar .list-search,
+  .dns-account-toolbar > :has(> [role="combobox"]),
+  .dns-record-filter > :has(> [role="combobox"]),
+  .dns-record-header > .muted,
+  .dns-toolbar button.dns-picker,
+  .dns-record-filter .muted,
   .dns-spacer + button:last-child {
     grid-column: 1 / -1;
   }
-  .dns-toolbar > button,
-  .dns-toolbar button[role="combobox"] {
+  .dns-record-header .dns-spacer {
+    display: none;
+  }
+  .dns-toolbar > :has(> [role="combobox"]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dns-toolbar button[role="combobox"],
+  .dns-toolbar .list-search,
+  .dns-toolbar button.dns-picker {
     width: 100%;
     max-width: 100%;
   }
   .dns-toolbar > button:not([role="combobox"]) {
+    width: 100%;
     justify-content: center;
   }
+  .dns-zone-toolbar:has(.list-search) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .dns-table tbody tr,
+  .dns-options-row {
+    padding: 10px 12px;
+  }
+  .dns-table .dns-actions {
+    gap: 2px;
+  }
 }
-@container dns (max-width: 340px) {
-  .dns-view .dns-tabs-list {
+@container dns (max-width: 360px) {
+  .dns-zone-toolbar .dns-sort-suffix {
+    display: none;
+  }
+  .dns-zone-toolbar:has(.list-search) {
     gap: 6px;
   }
-}
-@media (prefers-reduced-motion: reduce) {
-  .dns-tabs [data-kumo-part="indicator"] {
-    transition: none;
+  .dns-zone-toolbar > button:not(.dns-picker) {
+    padding-inline: 4px;
+    gap: 3px;
+    font-size: 14px;
   }
 }
-
 .dns-import-scope {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -342,78 +448,6 @@
   padding-block: 14px;
   border-block: 1px solid var(--line);
 }
-.dns-registration .muted,
-.dns-zone-remark,
-.dns-record-filter > .muted {
-  font-size: 13px;
-  font-weight: 400;
-}
-.dns-zones td:first-child .text-action {
-  max-width: 100%;
-  height: auto;
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.dns-zones time {
-  white-space: nowrap;
-  color: inherit;
-  font-variant-numeric: tabular-nums;
-}
-.dns-record-header .dns-picker {
-  min-width: min(240px, 100%);
-  font-weight: 500;
-}
-.dns-record-header {
-  padding-bottom: 15px;
-  border-bottom: 1px solid var(--line);
-}
-.dns-record-filter .dns-search {
-  width: min(320px, 100%);
-}
-@container dns (max-width: 850px) {
-  .dns-record-header .dns-spacer {
-    display: block;
-  }
-  .dns-zones tbody tr td:nth-child(5),
-  .dns-zones tbody tr td:nth-child(6) {
-    order: 1;
-  }
-  .dns-zones tbody tr td:nth-child(5) {
-    flex-basis: 44%;
-  }
-  .dns-zones tbody tr td:nth-child(5):has(+ td time) {
-    align-self: flex-start;
-  }
-}
-@container dns (max-width: 620px) {
-  .dns-record-header,
-  .dns-record-filter {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .dns-record-header .dns-spacer,
-  .dns-record-filter > .muted {
-    display: none;
-  }
-  .dns-record-header > .muted,
-  .dns-toolbar button.dns-picker {
-    grid-column: 1 / -1;
-    width: 100%;
-    max-width: 100%;
-  }
-  .dns-toolbar.dns-record-filter {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .dns-record-filter .dns-search {
-    grid-column: auto;
-    width: 100%;
-  }
-  .dns-record-header > button:not(.dns-picker) {
-    justify-content: center;
-  }
-}
-
 .dns-expiry-tabs {
   width: 100%;
 }
@@ -422,60 +456,5 @@
   justify-content: center;
 }
 .dns-expiry .muted {
-  font-size: 13px;
-}
-.dns-expiry-sort {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  white-space: nowrap;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-}
-.dns-expiry-sort:hover,
-.dns-expiry-sort:not([data-direction="none"]) {
-  color: var(--blue);
-}
-.dns-zone-search .dns-expiry-sort {
-  display: none;
-}
-@container dns (max-width: 1020px) {
-  .dns-zone-toolbar {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  .dns-zone-toolbar .dns-spacer {
-    display: none;
-  }
-  .dns-zone-toolbar > button {
-    width: 100%;
-    max-width: none;
-    justify-content: center;
-  }
-  .dns-zone-search {
-    display: flex;
-    gap: 12px;
-    grid-column: 1 / -3;
-  }
-  .dns-zone-search .dns-search {
-    flex: 1;
-    min-width: 0;
-  }
-}
-@container dns (max-width: 850px) {
-  .dns-zone-search .dns-expiry-sort {
-    display: inline-flex;
-  }
-}
-@container dns (max-width: 620px) {
-  .dns-zone-toolbar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .dns-zone-search {
-    grid-column: 1 / -1;
-  }
-  .dns-zone-toolbar > button[role="combobox"] {
-    max-width: 100%;
-  }
+  font-size: 14px;
 }

@@ -15,6 +15,37 @@ fn policy(name: &str, channel: Option<i64>) -> Value {
         "rpm":120, "expires_at":null, "enabled":true})
 }
 
+#[tokio::test]
+async fn credential_rejections_keep_http_status_without_echoing_input() {
+    let site = Site::new(false).await;
+    let bad = r#"{"enabled":"private-input","secret":"private-input"}"#;
+    for (key, mime, body, expected) in [
+        ("", "application/json", bad, 401),
+        ("session", "text/plain", bad, 415),
+        ("session", "application/json", "{", 400),
+        ("session", "application/json", bad, 422),
+        ("session", "application/json", &"x".repeat(65537), 413),
+    ] {
+        let response = site.request("POST", "/api/channels", key, mime, body).await;
+        assert_eq!(response.status(), expected);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        if expected != 401 {
+            assert!(
+                response.headers()[header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("text/plain")
+            );
+        }
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("private-input"));
+    }
+}
+
 async fn issue(site: &Site, p: Value) -> String {
     site.call("POST", "/api/tokens", p, 201).await["token"]
         .as_str()

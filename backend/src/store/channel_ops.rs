@@ -48,25 +48,38 @@ impl Db {
             return Err(invalid("请选择通道，不可重复或使用无效编号"));
         }
         self.run(async move |tx| {
-            let mut changed = Vec::new();
-            for id in ids {
-                let ch = by_id(tx, id).await?;
-                if ch.kind == "inbox" {
-                    return Err(invalid("不能修改内置通道"));
-                }
-                // No-op selections must not change the retry guard.
-                if ch.enabled == enabled {
-                    continue;
-                }
-                let edit = Edit {
-                    name: ch.name,
-                    kind: ch.kind,
-                    enabled,
-                    ..Default::default()
-                };
-                save_channel(tx, Some(id), edit, local).await?;
-                changed.push(id);
+            // Fetch and validate the entire selection before changing any revision.
+            let rows = tx
+                .query(
+                    "SELECT c.* FROM unnest($1::bigint[]) WITH ORDINALITY AS s(id, pos)
+                 JOIN channels c ON c.id=s.id ORDER BY s.pos",
+                    &[&ids],
+                )
+                .await?;
+            if rows.len() != ids.len() {
+                return Err(MISSING);
             }
+            let mut selection = channels::load_groups(tx, rows).await?;
+            if selection.iter().any(|ch| ch.kind == "inbox") {
+                return Err(invalid("不能修改内置通道"));
+            }
+            // A no-op must not invalidate the retry guard.
+            selection.retain(|ch| ch.enabled != enabled);
+            let changed = selection.iter().map(|ch| ch.id).collect::<Vec<_>>();
+            if changed.is_empty() {
+                return Ok(changed);
+            }
+            channels::check_editable(tx, &changed, enabled).await?;
+            channels::validate_members(tx, &selection).await?;
+            for ch in &mut selection {
+                ch.enabled = enabled;
+                crate::delivery::validate(ch, local)?;
+            }
+            tx.execute(
+                "UPDATE channels SET enabled=$1,revision=revision+1 WHERE id=ANY($2)",
+                &[&enabled, &changed],
+            )
+            .await?;
             Ok(changed)
         })
         .await

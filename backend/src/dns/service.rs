@@ -84,7 +84,12 @@ impl Service {
     }
 
     fn gate(&self, id: i64) -> Arc<AsyncMutex<()>> {
-        let mut locks = self.locks.lock().unwrap();
+        // Preserve live gates so two operations cannot acquire different locks
+        // for the same account, even after an interrupted registry update.
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         locks.retain(|_, v| v.strong_count() > 0);
         locks.get(&id).and_then(Weak::upgrade).unwrap_or_else(|| {
             let gate = Arc::new(AsyncMutex::new(()));

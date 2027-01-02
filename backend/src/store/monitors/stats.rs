@@ -204,7 +204,33 @@ pub async fn detail(db: &Transaction<'_>, id: i64) -> Result<Value> {
     Ok(value)
 }
 
-pub async fn overview(db: &Transaction<'_>) -> Result<Value> {
+// Aggregate all monitors at once. For fractional-hour time zones, count the
+// partial hour at each boundary from raw checks while they are still retained.
+async fn trend(db: &Transaction<'_>, edges: &[i64]) -> Result<Vec<(i64, i64)>> {
+    let rows = db
+        .query(
+            "WITH boundaries AS (
+            SELECT idx, edge / 3600 * 3600 AS hour,
+                   count(*) FILTER (WHERE c.ok) AS ok, count(c.at) AS n
+            FROM unnest($1::bigint[]) WITH ORDINALITY AS d(edge,idx)
+            LEFT JOIN monitor_checks c ON edge / 3600 * 3600 >= $2 AND edge % 3600 <> 0
+                AND c.at >= edge / 3600 * 3600 AND c.at < edge
+            GROUP BY idx, edge
+         )
+         SELECT (coalesce(sum(s.successes),0) + hi.ok - lo.ok)::bigint,
+                (coalesce(sum(s.total),0) + hi.n - lo.n)::bigint
+         FROM boundaries lo JOIN boundaries hi ON hi.idx = lo.idx + 1
+         LEFT JOIN monitor_stats s ON s.period=3600 AND s.start>=lo.hour AND s.start<hi.hour
+         GROUP BY lo.idx, lo.ok, lo.n, hi.ok, hi.n ORDER BY lo.idx",
+            &[&edges, &(now() - 7 * DAY)],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+        .collect()
+}
+
+pub async fn overview(db: &Transaction<'_>, edges: Option<&[i64]>) -> Result<Value> {
     let mut counts = json!({"up":0,"down":0,"paused":0,"unknown":0,"maintenance":0});
     for row in db
         .query(
@@ -215,6 +241,9 @@ pub async fn overview(db: &Transaction<'_>) -> Result<Value> {
     {
         let status: &str = row.try_get(0)?;
         counts[status] = json!(row.try_get::<_, i64>(1)?);
+    }
+    if let Some(edges) = edges {
+        counts["days"] = json!(trend(db, edges).await?);
     }
     Ok(counts)
 }

@@ -7,9 +7,20 @@ use crate::{
 };
 use serde_json::Value;
 
-pub async fn overview(State(app): State<Shared>) -> Result<Json<Value>> {
+#[derive(Deserialize)]
+pub struct SummaryQuery {
+    edges: Option<String>,
+}
+
+pub async fn overview(
+    State(app): State<Shared>,
+    Query(query): Query<SummaryQuery>,
+) -> Result<Json<Value>> {
+    let edges = query.edges.as_deref().map(parse_edges).transpose()?;
     Ok(Json(
-        app.db.read(async |db| monitors::overview(db).await).await?,
+        app.db
+            .read(async |db| monitors::overview(db, edges.as_deref()).await)
+            .await?,
     ))
 }
 pub async fn list(State(app): State<Shared>) -> Result<Json<Vec<Value>>> {
@@ -35,14 +46,14 @@ async fn save(app: Shared, id: Option<i64>, config: Config) -> Result<Json<Value
 }
 pub async fn create(
     State(app): State<Shared>,
-    Json(config): Json<Config>,
+    SensitiveJson(config): SensitiveJson<Config>,
 ) -> Result<(StatusCode, Json<Value>)> {
     Ok((StatusCode::CREATED, save(app, None, config).await?))
 }
 pub async fn update(
     State(app): State<Shared>,
     Path(id): Path<i64>,
-    Json(config): Json<Config>,
+    SensitiveJson(config): SensitiveJson<Config>,
 ) -> Result<Json<Value>> {
     save(app, Some(id), config).await
 }
@@ -101,7 +112,7 @@ pub async fn test(State(app): State<Shared>, Path(id): Path<i64>) -> Result<push
 
 pub async fn preview(
     State(app): State<Shared>,
-    Json(input): Json<notification::Preview>,
+    SensitiveJson(input): SensitiveJson<notification::Preview>,
 ) -> Result<Json<Body>> {
     Ok(Json(
         app.db

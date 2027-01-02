@@ -13,8 +13,8 @@ mod template;
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Request, State},
-    http::{StatusCode, header},
+    extract::{DefaultBodyLimit, Request},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -58,7 +58,7 @@ type Shared = Arc<App>;
 fn router(state: Shared) -> Router {
     let admin = Router::new()
         .merge(api::dns::routes())
-        .route("/session", delete(auth::logout))
+        .route("/session", delete(api::session::logout))
         .route("/site", put(api::manage::update_site))
         .route("/backup/export", post(api::backup::export))
         .route("/backup/preview", post(api::backup::preview))
@@ -173,15 +173,15 @@ fn router(state: Shared) -> Router {
     }
     public
         .route("/webhook/{key}", post(api::hooks::receive))
-        .route(
-            "/api/register_client/{channel}",
-            get(delivery::socket::register),
-        )
+        .route("/api/register_client/{channel}", get(api::socket::register))
         .route("/push", get(api::push::send).post(api::push::send))
         .route("/api/message/status/{uuid}", get(api::push::status))
         .route("/api/message/{uuid}/retry", post(api::push::retry))
         .nest("/api", admin)
-        .route("/api/session", get(auth::session).post(auth::login))
+        .route(
+            "/api/session",
+            get(api::session::status).post(api::session::login),
+        )
         .route("/api/site", get(api::manage::site))
         .route(
             "/api/auth/github",
@@ -194,8 +194,8 @@ fn router(state: Shared) -> Router {
         .route("/api/status/{slug}", get(api::status_pages::public))
         .route("/status/{slug}", get(api::status_pages::shell))
         .route("/status/{slug}/", get(api::status_pages::shell))
-        .route("/healthz", get(health))
-        .fallback(fallback)
+        .route("/healthz", get(api::system::health))
+        .fallback(api::system::fallback)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             runtime::throttle,
@@ -205,63 +205,20 @@ fn router(state: Shared) -> Router {
         .with_state(state)
 }
 
-async fn fallback(State(app): State<Shared>, req: Request) -> Response {
-    let name = req.uri().path().trim_start_matches('/');
-    if name.ends_with(".send") && !name.contains('/') {
-        return api::push::compatible(State(app), req).await.into_response();
-    }
-    assets(req).await.into_response()
-}
-
-async fn health(State(state): State<Shared>) -> Result<&'static str> {
-    state.db.check_health().await?;
-    Ok("ok")
-}
-
 async fn headers(req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
-    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
-    h.insert(header::CONTENT_SECURITY_POLICY, "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'".parse().unwrap());
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"));
     resp
-}
-
-#[cfg(web_assets)]
-async fn assets(req: Request) -> Response {
-    use include_dir::{Dir, include_dir};
-    static WEB: Dir = include_dir!("$CARGO_MANIFEST_DIR/../frontend/dist");
-    if req.method() != "GET" && req.method() != "HEAD" {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-    let path = req.uri().path().trim_start_matches('/');
-    let path = if matches!(path, "" | "status" | "status/") {
-        "index.html"
-    } else {
-        path
-    };
-    let Some(file) = WEB.get_file(path) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let mime = match file.path().extension().and_then(|s| s.to_str()) {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js") => "text/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("woff2") => "font/woff2",
-        _ => "application/octet-stream",
-    };
-    ([(header::CONTENT_TYPE, mime)], file.contents()).into_response()
-}
-
-#[cfg(not(web_assets))]
-async fn assets(_req: Request) -> impl IntoResponse {
-    (
-        StatusCode::NOT_FOUND,
-        "Run npm ci && npm run build in frontend/ and rebuild Gateway.",
-    )
 }
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -322,6 +279,8 @@ async fn serve_app(
         runtime: runtime::Runtime::with_proxies(&env::var("TRUSTED_PROXIES").unwrap_or_default())?,
     };
     let app = Arc::new(app);
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     runtime::start(&app).await.map_err(|e| e.1)?;
     println!(
         "Gateway {} listening on http://{}",
@@ -335,7 +294,13 @@ async fn serve_app(
         router(app).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown().await;
+        #[cfg(unix)]
+        tokio::select! {
+            _ = terminate.recv() => (),
+            _ = tokio::signal::ctrl_c() => (),
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
         stop.send_replace(true);
     })
     .await?;
@@ -343,17 +308,6 @@ async fn serve_app(
     // database update. Idle workers and live streams exit on the shutdown signal.
     draining.closed().await;
     Ok(())
-}
-
-async fn shutdown() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate()).expect("install SIGTERM handler");
-        tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
-    }
-    #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
 }
 
 #[cfg(test)]

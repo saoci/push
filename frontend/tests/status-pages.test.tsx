@@ -104,7 +104,7 @@ test("发布前重新检查版本，其他窗口改过的草稿不会被直接�
   )
   vi.stubGlobal("fetch", fetch)
   const refresh = vi.fn()
-  await act(() => root.render(<StatusPages monitors={[]} revision={0} refresh={refresh} close={vi.fn()} />))
+  await act(() => root.render(<StatusPages monitors={[]} revision={0} refresh={refresh} />))
   await act(() => button("发布").click())
   expect(fetch).toHaveBeenCalledOnce()
   await act(() => button("确认发布").click())
@@ -154,7 +154,7 @@ test.each(["发布", "下线", "删除"])("仅子页提供%s操作，确认后�
   })
   vi.stubGlobal("fetch", fetch)
   const refresh = vi.fn()
-  await act(() => root.render(<StatusPages monitors={[]} revision={0} refresh={refresh} close={vi.fn()} />))
+  await act(() => root.render(<StatusPages monitors={[]} revision={0} refresh={refresh} />))
   const primary = container.querySelector(".status-page-row")!
   expect(primary.textContent).toContain("默认页")
   expect(primary.querySelectorAll(".actions button")).toHaveLength(1)
@@ -184,7 +184,7 @@ test("删除确认期间草稿被发布，仍提交原版本并显示冲突", as
   let current = page
   vi.stubGlobal("fetch", fetch)
   const render = (feed: number) => act(() => root.render(
-    <StatusPages monitors={[]} revision={0} feed={feed} refresh={vi.fn()} close={vi.fn()} />,
+    <StatusPages monitors={[]} revision={0} feed={feed} refresh={vi.fn()} />,
   ))
   await render(0)
   await act(() => document.querySelector<HTMLButtonElement>('[aria-label="删除 接口服务"]')!.click())

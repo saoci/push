@@ -9,7 +9,7 @@ mod alerts;
 pub mod notification;
 pub mod pages;
 mod rules;
-pub use alerts::reserve_alert;
+pub use alerts::{finish_alert, reserve_alert};
 pub use rules::{Window, mute, transitions};
 
 const MISSING_MONITOR: Error = Error(StatusCode::NOT_FOUND, "监控不存在");

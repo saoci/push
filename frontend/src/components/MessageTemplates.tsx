@@ -4,7 +4,7 @@ import { PencilSimple, Plus, Trash } from "@phosphor-icons/react"
 import { api, reason, useRemote, type Content, type Draft, type Format, type Report } from "../api"
 import { Alert, Disclosure, notify } from "./Common"
 import { MessageBody } from "./MessageBody"
-import { PanelLoading } from "./Loading"
+import { FieldLoading } from "./Loading"
 
 export const formats = { raw: "纯文本", markdown: "Markdown", code: "代码" }
 export type TemplateBody = Omit<Content, "to">
@@ -110,7 +110,6 @@ export function MessageTemplates({ draft, queued, busy, lock, apply, send }: Pro
     }
   }
 
-  if (loading) return <PanelLoading label="正在加载消息模板" />
   if (error) return <Alert text={error} />
   if (editor)
     return (
@@ -179,8 +178,13 @@ export function MessageTemplates({ draft, queued, busy, lock, apply, send }: Pro
     )
 
   return (
-    <div className="fields">
-      {!current && <Empty size="sm" title="暂无模板" description="可从当前草稿新建，只保存消息内容、格式和链接。" />}
+    <div className="fields" aria-busy={loading}>
+      {loading && !current && (
+        <div role="status" aria-label="正在加载消息模板">
+          <FieldLoading label="选择模板" />
+        </div>
+      )}
+      {!loading && !current && <Empty size="sm" title="暂无模板" description="可从当前草稿新建，只保存消息内容、格式和链接。" />}
       {current && (
         <Select<string>
           label="选择模板"
@@ -191,7 +195,7 @@ export function MessageTemplates({ draft, queued, busy, lock, apply, send }: Pro
         />
       )}
       <div className="inline-item wrap-items">
-        <Button type="button" icon={Plus} disabled={busy} onClick={() => start()}>
+        <Button type="button" icon={Plus} disabled={busy || loading} onClick={() => start()}>
           {draft.title || draft.content || draft.description ? "从草稿新建" : "新建模板"}
         </Button>
         {current && (

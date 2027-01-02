@@ -1,7 +1,10 @@
 import { useState, useEffect } from "react"
-import { CodeBlock, Link, Loader } from "@cloudflare/kumo"
+import { CodeBlock, Link, linkVariants, Loader } from "@cloudflare/kumo"
 import { api, reason, type Content } from "../api"
 import { Alert } from "./Common"
+
+// The server renders Markdown anchors, so share Kumo Link's classes with them.
+const currentLink = linkVariants({ variant: "current" }).split(" ")
 
 // Only insert markup returned by the server's restricted Markdown renderer.
 // Never feed user-supplied HTML or a provider response to the browser.
@@ -37,7 +40,11 @@ export function MessageBody({ message }: { message: Content }) {
         ) : html === null ? (
           <Loader size="sm" aria-label="正在渲染消息" />
         ) : html.trim() ? (
-          <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />
+          <div
+            className="markdown"
+            ref={(body) => body?.querySelectorAll("a").forEach((link) => link.classList.add(...currentLink))}
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
         ) : (
           <p className="muted">没有可显示的内容</p>
         )
@@ -50,7 +57,7 @@ export function MessageBody({ message }: { message: Content }) {
             <p className="body-text">{content}</p>
           )}
           {url && /^https?:\/\//i.test(url) && (
-            <Link href={url} rel="noreferrer" target="_blank">
+            <Link href={url} variant="current" rel="noreferrer" target="_blank">
               查看原文
             </Link>
           )}

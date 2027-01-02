@@ -37,8 +37,10 @@ container=$(docker run -d -p 127.0.0.1:8976:3000 --read-only -v "$data:/data" \
   "$image")
 ready
 check_permissions
-admin_token=$(docker logs "$container" | sed -n 's/^ADMIN_TOKEN=//p')
+admin_token=$(sudo cat "$data/admin.token")
 [[ "$admin_token" =~ ^[a-f0-9]{64}$ ]]
+logs=$(docker logs "$container" 2>&1)
+[[ "$logs" != *"$admin_token"* ]]
 admin() {
   curl --fail-with-body -sS -b "$cookie" -H 'X-Gateway-Client: web' \
     -H 'Content-Type: application/json' "$@"
@@ -71,7 +73,9 @@ sudo chmod 600 "$data/admin.token"
 docker start "$container"
 ready
 check_permissions
-[[ $(docker logs "$container" | sed -n 's/^ADMIN_TOKEN=//p') == "$admin_token" ]]
+[[ $(sudo cat "$data/admin.token") == "$admin_token" ]]
+logs=$(docker logs "$container" 2>&1)
+[[ "$logs" != *"$admin_token"* ]]
 curl -fsS -c "$cookie" -X POST -H "Authorization: Bearer $admin_token" "$url/api/session" >/dev/null
 curl -fsS -b "$cookie" -H 'X-Gateway-Client: web' "$url/api/messages" \
   | jq -e '.total==1 and .items[0].content=="smoke"'

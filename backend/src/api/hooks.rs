@@ -11,7 +11,10 @@ pub struct Sample {
     payload: Value,
 }
 
-pub async fn preview(State(app): State<Shared>, Json(sample): Json<Sample>) -> Result<Json<Value>> {
+pub async fn preview(
+    State(app): State<Shared>,
+    SensitiveJson(sample): SensitiveJson<Sample>,
+) -> Result<Json<Value>> {
     sample.hook.validate()?;
     let plan = sample.hook.transform(&sample.payload)?.normalize(false)?;
     app.db.check_hook(sample.hook).await?;
@@ -23,7 +26,7 @@ pub async fn list(State(app): State<Shared>) -> Result<Json<Vec<Entry>>> {
 }
 pub async fn create(
     State(app): State<Shared>,
-    Json(hook): Json<Hook>,
+    SensitiveJson(hook): SensitiveJson<Hook>,
 ) -> Result<(StatusCode, Json<Value>)> {
     let (id, key) = app.db.save_hook(None, hook).await?;
     Ok((StatusCode::CREATED, Json(json!({"id":id,"key":key}))))
@@ -31,7 +34,7 @@ pub async fn create(
 pub async fn update(
     State(app): State<Shared>,
     Path(id): Path<i64>,
-    Json(hook): Json<Hook>,
+    SensitiveJson(hook): SensitiveJson<Hook>,
 ) -> Result<StatusCode> {
     app.db.save_hook(Some(id), hook).await?;
     Ok(StatusCode::NO_CONTENT)

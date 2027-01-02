@@ -1,102 +1,127 @@
-import { lazy, Suspense, useMemo, useState } from "react"
-import { ChartLegend, ChartPalette, LayerCard, Select } from "@cloudflare/kumo"
-import { CalendarBlank } from "@phosphor-icons/react"
-import { useRemote, type Counts } from "../api"
-import { Disclosure, Alert } from "./Common"
-import { ChannelStats } from "./ChannelStats"
-import { ChartLoading } from "./Loading"
+import { lazy, Suspense, useMemo, useState, type ReactNode } from "react"
+import { ChartLegend, ChartPalette } from "@cloudflare/kumo"
+import type { Counts } from "../api"
+import { uptime, uptimePercent } from "../monitors"
+import { Alert } from "./Common"
+import { SectionPanel } from "./ListControls"
+import { ChartLoading, Line } from "./Loading"
 import { useTheme } from "../theme"
 
 const TrendChart = lazy(() => import("./TrendChart"))
-const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" })
+const pushMetrics = [
+  { key: "total", name: "推送总量" },
+  { key: "success", name: "成功" },
+  { key: "failed", name: "失败" },
+] as const
+const monitorMetrics = [
+  { key: "total", name: "检测次数" },
+  { key: "availability", name: "可用率" },
+  { key: "failed", name: "失败次数" },
+] as const
+type Metric = keyof Counts | "availability"
 
-function metrics(dark: boolean) {
-  return [
-    { key: "total", name: "推送总量", color: ChartPalette.categorical(0, dark) },
-    { key: "success", name: "成功", color: ChartPalette.semantic("Success", dark) },
-    { key: "failed", name: "失败", color: ChartPalette.semantic("Attention", dark) },
-  ] as const
+function color(key: Metric, dark: boolean) {
+  return ChartPalette.text(key === "success" ? "secondary" : "primary", dark)
 }
 
-function days(count: number, today: Date) {
-  return Array.from(
-    { length: count + 1 },
-    (_, i) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + i - count + 1),
-  )
-}
-
-export function trendSeries(dates: Date[], stats: Counts[], selected?: keyof Counts, dark = false) {
-  return metrics(dark)
-    .filter(({ key }) => !selected || selected === key)
-    .map(({ key, name, color }) => ({
+export function trendSeries(dates: Date[], stats: Counts[], selected?: Metric, { dark = false, monitor = false } = {}) {
+  const metrics = monitor ? monitorMetrics : pushMetrics
+  const series = metrics
+    .filter(({ key }) => {
+      if (selected && selected !== key) return false
+      const count = monitor || key === "availability" ? "total" : key
+      return stats.some((row) => row[count] > 0)
+    })
+    .map(({ key, name }) => ({
       name,
-      color,
-      data: stats.map((row, i): [number, number] => [dates[i].getTime(), row[key]]),
+      color: color(key, dark),
+      data: stats.map((row, i): [number, number] => {
+        // A missing sample breaks the line. A failed check is a real zero.
+        const value = key === "availability" ? uptimePercent([row.success, row.total]) : row[key]
+        return [dates[i].getTime(), monitor && !row.total ? NaN : value]
+      }),
     }))
+  // Identical daily counts share one trace and one tooltip label.
+  const distinct: typeof series = []
+  for (const line of series) {
+    const match = distinct.find((other) => other.data.every((point, i) => point[1] === line.data[i][1]))
+    if (match) match.name += " / " + line.name
+    else distinct.push(line)
+  }
+  return distinct
 }
 
-export function Trend({ revision }: { revision: number }) {
-  const { theme } = useTheme()
-  const dark = theme === "dark"
-  const colors = useMemo(() => metrics(dark), [dark])
-  const [range, setRange] = useState(7)
-  const [selected, select] = useState<keyof Counts>()
-  const today = new Date().setHours(0, 0, 0, 0)
-  const dates = useMemo(() => days(range, new Date(today)), [range, today])
-  const { data, error } = useRemote<Counts[]>(
-    "stats?edges=" + dates.map((d) => d.getTime() / 1000).join(","),
-    revision,
+// Kumo's LargeItem loading state masks its name too. Keep the name and reserve just the value.
+export function TrendMetricsLoading({ monitor = false, selected = monitor ? "availability" : "total" }: {
+  monitor?: boolean
+  selected?: Metric
+}) {
+  const dark = useTheme().theme === "dark"
+  return (
+    <div className="metrics" aria-busy="true">
+      {(monitor ? monitorMetrics : pushMetrics).map(({ key, name }) => (
+        <div className="metric pending-metric" key={key} data-inactive={key !== selected}>
+          <div className="inline-item"><span className="dot" style={{ backgroundColor: color(key, dark) }} />{name}</div>
+          <Line width={44} height={18} />
+        </div>
+      ))}
+    </div>
   )
-  const stats = data?.length === range ? data : undefined
+}
+
+interface TrendProps {
+  dates: Date[]
+  stats?: Counts[]
+  error: string
+  monitor?: boolean
+  children: ReactNode
+}
+
+export function Trend({ dates, stats, error, monitor = false, children }: TrendProps) {
+  const dark = useTheme().theme === "dark"
+  const [selected, select] = useState<Metric | undefined>(monitor ? "availability" : "total")
   const series = useMemo(
-    () => (stats ? trendSeries(dates, stats, selected, dark) : []),
-    [stats, dates, selected, dark],
+    () => stats ? trendSeries(dates, stats, selected, { dark, monitor }) : [],
+    [stats, dates, selected, dark, monitor],
   )
+  const metrics = monitor ? monitorMetrics : pushMetrics
+  const totals = stats?.reduce((sum, row) => ({
+    total: sum.total + row.total,
+    success: sum.success + row.success,
+    failed: sum.failed + row.failed,
+  }), { total: 0, success: 0, failed: 0 })
+  const empty = monitor ? "检测" : selected === "failed" ? "失败" : selected === "success" ? "成功" : "推送"
 
   return (
-    <LayerCard className="trend">
-      <div className="metrics">
-        {colors.map(({ key, name, color }) => (
-          <ChartLegend.LargeItem
-            key={key}
-            className="metric"
-            name={name}
-            color={color}
-            value={
-              error || !stats ? "–" : stats.reduce((sum, row) => sum + row[key], 0).toLocaleString()
-            }
-            loading={!stats && !error}
-            inactive={!!selected && selected !== key}
-            onClick={stats && !error ? () => select(selected === key ? undefined : key) : undefined}
-          />
-        ))}
-        <div className="range">
-          <span className="range-dates muted">
-            {shortDate.format(dates[0])} – {shortDate.format(dates[range - 1])}
-          </span>
-          <Select<number>
-            aria-label="统计时段"
-            value={range}
-            items={[7, 30].map((n) => ({ value: n, label: "近 " + n + " 天" }))}
-            renderValue={(value) => (
-              <span className="inline-item">
-                <CalendarBlank size={16} />近 {value} 天
-              </span>
-            )}
-            onValueChange={(v) => v && setRange(v)}
-          />
+    <SectionPanel title={monitor ? "监控趋势" : "推送趋势"} bodyClassName="trend">
+      {!stats && !error ? <TrendMetricsLoading monitor={monitor} selected={selected} /> : (
+        <div className="metrics">
+          {metrics.map(({ key, name }) => (
+            <ChartLegend.LargeItem
+              key={key}
+              className="metric"
+              name={name}
+              color={color(key, dark)}
+              value={!totals || error ? "—" : key === "availability"
+                ? uptime([totals.success, totals.total]) : totals[key].toLocaleString()}
+              inactive={!!selected && selected !== key}
+              onClick={stats && !error ? () => select(!monitor && selected === key ? undefined : key) : undefined}
+            />
+          ))}
         </div>
-      </div>
-      {error ? (
-        <Alert text={error} />
-      ) : (
-        <Suspense fallback={<ChartLoading />}>
-          <TrendChart series={series} />
-        </Suspense>
       )}
-      <Disclosure title="通道统计与失败原因" className="stats-more">
-        <ChannelStats dates={dates} revision={revision} />
-      </Disclosure>
-    </LayerCard>
+      <div className="trend-plot">
+        {error ? (
+          <Alert text={error} />
+        ) : stats && !series.length ? (
+          <p role="status" className="muted">近 {dates.length - 1} 天暂无{empty}记录</p>
+        ) : (
+          <Suspense fallback={<ChartLoading />}>
+            <TrendChart series={series} unit={selected === "availability" ? "%" : monitor ? "次" : "条"} />
+          </Suspense>
+        )}
+      </div>
+      {children}
+    </SectionPanel>
   )
 }

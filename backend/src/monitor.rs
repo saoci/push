@@ -130,23 +130,11 @@ async fn notify(app: &Shared) -> Result<bool> {
             batch.jobs.into_iter().map(|job| runtime::execute(app, job)),
         )
         .await;
-        let status = if results
+        let success = results
             .iter()
-            .all(|r| matches!(r,Ok(m) if m.status=="success"))
-        {
-            "success"
-        } else {
-            "failed"
-        };
+            .all(|r| matches!(r, Ok(m) if m.status == "success"));
         app.db
-            .run(async move |db| {
-                db.execute(
-                    "UPDATE monitor_alerts SET status=$1 WHERE id=$2",
-                    &[&status, &id],
-                )
-                .await?;
-                Ok(())
-            })
+            .run(async move |db| monitors::finish_alert(db, id, success).await)
             .await?;
     } else {
         app.runtime.wake.notify_waiters();

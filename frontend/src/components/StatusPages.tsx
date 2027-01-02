@@ -1,11 +1,11 @@
 import { useState } from "react"
 import { Badge, Button, ClipboardText, LayerCard, Link, LayerDialog as Dialog, Tooltip } from "@cloudflare/kumo"
-import { ArrowLeft, ArrowSquareOut, Globe, PencilSimple, Plus, Trash } from "@phosphor-icons/react"
+import { ArrowSquareOut, Globe, PencilSimple, Plus, Trash } from "@phosphor-icons/react"
 import { api, reason, useRemote } from "../api"
 import type { Monitor } from "../monitors"
 import { statusPath, type PageSummary, type StatusPage } from "../statusPages"
 import { Alert, notify } from "./Common"
-import { PanelLoading } from "./Loading"
+import { PageLoading } from "./PageLoading"
 import { StatusPageForm } from "./StatusPageForm"
 import "../status-page-admin.css"
 
@@ -14,7 +14,6 @@ interface Props {
   revision: number
   feed?: number
   refresh: () => void
-  close: () => void
 }
 
 type Action = { page: PageSummary; kind: "delete" | "publish" | "unpublish" }
@@ -48,7 +47,7 @@ export function StatusPageLinks({ monitor }: { monitor: Monitor }) {
         {pages.map((p) => (
           <div key={p.slug}>
             {p.published ? (
-              <Link variant="plain" href={statusPath(p.slug)} target="_blank" rel="noopener noreferrer">
+              <Link href={statusPath(p.slug)} variant="current" target="_blank" rel="noopener noreferrer">
                 {p.title} · {p.name} <ArrowSquareOut size={13} aria-hidden />
               </Link>
             ) : <span className="muted">{p.title} · {p.name}（草稿）</span>}
@@ -59,7 +58,7 @@ export function StatusPageLinks({ monitor }: { monitor: Monitor }) {
   )
 }
 
-export function StatusPages({ monitors, revision, feed, refresh, close }: Props) {
+export function StatusPages({ monitors, revision, feed, refresh }: Props) {
   const { data, error, loading } = useRemote<PageSummary[]>("status-pages", revision, feed)
   const [editor, edit] = useState<StatusPage | "new">()
   const [action, ask] = useState<Action>()
@@ -112,12 +111,11 @@ export function StatusPages({ monitors, revision, feed, refresh, close }: Props)
 
   return (
     <>
-      <div><Button icon={ArrowLeft} variant="ghost" disabled={!!busy} onClick={close}>返回监控列表</Button></div>
       <Alert text={error || (!action ? problem : "")} />
-      {loading && !data ? <PanelLoading label="正在加载状态页" /> : (
+      {loading && !data ? <PageLoading section="#monitors/status-pages" label="正在加载状态页" /> : (
         <LayerCard>
           <LayerCard.Secondary className="panel-head wrap-items">
-            <h2>状态页管理</h2>
+            <h2>状态页列表</h2>
             <Button variant="primary" icon={Plus} disabled={!!busy} onClick={() => { report(""); edit("new") }}>
               新建状态页
             </Button>
@@ -146,7 +144,7 @@ export function StatusPages({ monitors, revision, feed, refresh, close }: Props)
                             labels={{ copyAction: "复制 " + page.title + " 的链接" }}
                             tooltip={{ text: "复制链接", copiedText: "已复制链接" }}
                           />
-                          <Link variant="plain" className="inline-item" href={path} target="_blank" rel="noopener noreferrer">
+                          <Link href={path} variant="current" className="inline-item" target="_blank" rel="noopener noreferrer">
                             查看 <ArrowSquareOut size={15} />
                           </Link>
                         </>

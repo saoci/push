@@ -1,9 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
-import { PanelLoading, SessionLoading } from "./components/Loading"
+import { SessionLoading } from "./components/Loading"
+import { MessagesLoading, PageLoading } from "./components/PageLoading"
+import { PublicStatusLoading } from "./components/PublicStatusLoading"
 import { Banner, Button, LayerCard, Link, KumoLocaleProvider, RefreshButton, Toasty, useSidebar } from "@cloudflare/kumo"
-import { GithubLogo, PaperPlaneTilt, X } from "@phosphor-icons/react"
-import { Navigation, NavigationProvider, NavigationToggle, pages } from "./components/Navigation"
+import { GithubLogo, X } from "@phosphor-icons/react"
+import { Navigation, NavigationLoading, NavigationProvider, NavigationToggle, pages } from "./components/Navigation"
 import {
   api,
   needsInbox,
@@ -19,17 +21,20 @@ import {
 } from "./api"
 import { SecretField } from "./components/Secrets"
 import { Alert, notify, statusLabels, toasts } from "./components/Common"
-import { Brand, SiteProvider } from "./components/Brand"
+import { PageLayout } from "./components/PageHeader"
+import { MessageActions } from "./components/PageControls"
+import { Brand, SiteProvider, useSiteTitle } from "./components/Brand"
 import { ThemePicker } from "./components/ThemePicker"
-import { Trend } from "./components/Trend"
+import Overview from "./pages/Overview"
 import { useLive } from "./hooks/useLive"
 import "./styles.css"
 
 const Composer = lazy(() => import("./components/Composer").then(({ Composer }) => ({ default: Composer })))
 const Monitors = lazy(() => import("./pages/Monitors"))
+const NewMonitor = lazy(() => import("./pages/NewMonitor"))
+const StatusPageManagement = lazy(() => import("./pages/StatusPageManagement"))
 const Dns = lazy(() => import("./pages/Dns"))
 const PublicStatus = lazy(() => import("./pages/PublicStatus"))
-const MonitorSummary = lazy(() => import("./components/MonitorSummary"))
 const Messages = lazy(() => import("./pages/Messages"))
 const Channels = lazy(() => import("./pages/Channels"))
 const Settings = lazy(() => import("./pages/Settings"))
@@ -54,53 +59,34 @@ const current = () =>
     pages.findIndex((p) => p.hash === location.hash),
   )
 
+// Keep page content out of the sidebar's per-pixel resize updates.
+function Workspace({ section, children }: { section: string; children: React.ReactNode }) {
+  const { isMobile, openMobile } = useSidebar()
+  return (
+    <main className="workspace" data-page={section.slice(1)} inert={isMobile && openMobile}>
+      {children}
+    </main>
+  )
+}
+
 function Console({
   session,
   logout,
   authError,
 }: {
-  session: Session
+  session: Session | undefined
   logout: () => void
   authError: string
 }) {
-  const { isMobile, openMobile } = useSidebar()
   const [page, navigate] = useState(current)
-  const section = pages[page].hash
-  const [revision, update] = useState(0)
-  const refresh = useCallback(() => update((n) => n + 1), [])
-  const [feed, updateFeed] = useState(0)
-  const live = useLive(useCallback(() => updateFeed((n) => n + 1), []))
-  const recordsVersion = feed + revision
-  const { data: channels = [], error, loading } = useRemote<Channel[]>("channels", revision)
-  const preferences = useRemote<Preferences>("settings", revision)
-  const persist = preferences.data?.persist ?? true
-  const usable = persist ? channels : channels.filter((c) => !needsInbox(c, channels))
-  // Defer loading until first use; null keeps the dialog mounted while it closes.
-  const [draft, compose] = useState<Draft | null>()
-  const [report, setReport] = useState<Report | null>(null)
+  const { hash: section, title, parent } = pages[page]
+  useSiteTitle(section === "#overview" ? undefined : title)
   const [logoutError, setLogoutError] = useState("")
   const [exiting, setExiting] = useState(false)
-  const selected = usable.find((c) => c.is_default)
-  const unconfirmed = report?.results.filter((r) => r.status !== "success") ?? []
-
-  function show(result: Report | null, fromTemplate = false) {
-    if (!result || !result.success) {
-      setReport(result)
-      return
-    }
-    setReport(null)
-    const queued = result.results.some((r) => r.status === "queued" || r.status === "pending")
-    const detail = result.replayed ? "已找到原批次，未重复发送。" : queued ? "可在消息记录中查看投递结果。" : ""
-    notify(
-      queued ? "消息已受理" : "已成功发送到 " + result.results.length + " 个目标",
-      fromTemplate ? detail + "原草稿已保留。" : detail || undefined,
-    )
-  }
 
   useEffect(() => {
     function onHash() {
       navigate(current())
-      show(null)
       window.scrollTo(0, 0)
     }
     window.addEventListener("hashchange", onHash)
@@ -118,6 +104,63 @@ function Console({
       setExiting(false)
     }
   }
+
+  return (
+    <>
+      {session ? (
+        <Navigation section={section} version={session.version} exiting={exiting} signout={signout} />
+      ) : <NavigationLoading section={section} />}
+      <Workspace section={section}>
+        <PageLayout label={title} parent={parent} navigation={<NavigationToggle disabled={!session} />}>
+          {session ? (
+            <ConsoleContent section={section} title={title} authError={authError} logoutError={logoutError} />
+          ) : <PageLoading section={section} label="正在检查登录状态" />}
+        </PageLayout>
+      </Workspace>
+    </>
+  )
+}
+
+function ConsoleContent({ section, title, authError, logoutError }: {
+  section: string
+  title: string
+  authError: string
+  logoutError: string
+}) {
+  const [revision, update] = useState(0)
+  const refresh = useCallback(() => update((n) => n + 1), [])
+  const [feed, updateFeed] = useState(0)
+  const live = useLive(useCallback(() => updateFeed((n) => n + 1), []))
+  const recordsVersion = feed + revision
+  const { data: channelData, error, loading } = useRemote<Channel[]>("channels", revision)
+  const channels = channelData ?? []
+  const preferences = useRemote<Preferences>("settings", revision)
+  const persist = preferences.data?.persist ?? true
+  const usable = persist ? channels : channels.filter((c) => !needsInbox(c, channels))
+  // Defer loading until first use; null keeps the dialog mounted while it closes.
+  const [draft, compose] = useState<Draft | null>()
+  const [report, setReport] = useState<Report | null>(null)
+  const selected = usable.find((c) => c.is_default)
+  const unconfirmed = report?.results.filter((r) => r.status !== "success") ?? []
+
+  function show(result: Report | null, fromTemplate = false) {
+    if (!result || !result.success) {
+      setReport(result)
+      return
+    }
+    setReport(null)
+    const queued = result.results.some((r) => r.status === "queued" || r.status === "pending")
+    const detail = result.replayed ? "已找到原批次，未重复发送。" : queued ? "可在「推送管理 → 消息列表」查看投递结果。" : ""
+    notify(
+      queued ? "消息已受理" : "已成功发送到 " + result.results.length + " 个目标",
+      fromTemplate ? detail + "原草稿已保留。" : detail || undefined,
+    )
+  }
+
+  useEffect(() => {
+    setReport(null)
+  }, [section])
+
   function start(ch?: Channel, m?: Report["results"][number]) {
     show(null)
     compose({
@@ -139,104 +182,82 @@ function Console({
     refresh,
     resend: (m: Report["results"][number], ch: Channel) => start(ch, m),
   }
+  const refreshButton = <RefreshButton title="刷新" aria-label="刷新" loading={loading} onClick={refresh} />
   return (
     <>
-      <Navigation
-        page={page}
-        connected={channels.length > 0}
-        error={error}
-        version={session.version}
-        exiting={exiting}
-        signout={signout}
-      />
-      <main className="workspace" inert={isMobile && openMobile}>
-        <header>
-          <NavigationToggle />
-          <h1>{pages[page].title}</h1>
-          <RefreshButton
-            title="刷新"
-            aria-label="刷新"
-            loading={loading}
-            onClick={refresh}
-          />
-          <Button
-            variant={section === "#monitors" || section === "#dns" ? "secondary" : "primary"}
-            icon={PaperPlaneTilt}
-            disabled={!selected}
-            onClick={() => start(selected)}
-          >
-            发送消息
-          </Button>
-        </header>
-        <Alert text={error || logoutError || (section === "#settings" ? authError : preferences.error)} />
-        {!persist && !selected && channels.length > 0 && (
-          <Alert text="当前默认通道需要本地收件箱，请修改默认通道或开启消息记录。" />
+      {section === "#messages" && (
+        <MessageActions refreshButton={refreshButton} send={selected ? () => start(selected) : undefined} />
+      )}
+      <Alert text={error || logoutError || (section === "#settings" ? authError : preferences.error)} />
+      {(section === "#messages" || section === "#channels") && !persist && !selected && channels.length > 0 && (
+        <Alert text="当前默认通道需要本地收件箱，请修改默认通道或开启消息记录。" />
+      )}
+      {report && (
+        <Banner
+          role="alert"
+          variant="error"
+          title={"成功 " + (report.results.length - unconfirmed.length) + " 个，未确认成功 " + unconfirmed.length + " 个"}
+          description={
+            <div className="problem">
+              {report.replayed && "已找到原批次，未重复发送。"}
+              {unconfirmed.map((msg, index) => (
+                <p key={msg.id || index}>
+                  {msg.channel}{msg.to && " · " + msg.to} · {statusLabels[msg.failure_kind ?? msg.status]}
+                  {msg.error && " · " + msg.error}
+                </p>
+              ))}
+            </div>
+          }
+          action={<Button variant="ghost" shape="square" aria-label="关闭通知" icon={X} onClick={() => show(null)} />}
+        />
+      )}
+      {section === "#overview" && (
+        <Overview revision={revision} feed={feed} refreshButton={refreshButton} />
+      )}
+      <Suspense key={section} fallback={
+        section === "#overview" || section === "#messages"
+          ? <MessagesLoading recent={section === "#overview"} />
+          : <PageLoading section={section} label={"正在加载" + title} />
+      }>
+        {section === "#overview" && <Messages {...historyProps} recent />}
+        {section === "#monitors" && (
+          <Monitors channels={usable} revision={revision} messageFeed={feed} refresh={refresh} />
         )}
-        {report && (
-          <Banner
-            role="alert"
-            variant="error"
-            title={"成功 " + (report.results.length - unconfirmed.length) + " 个，未确认成功 " + unconfirmed.length + " 个"}
-            description={
-              <div className="problem">
-                {report.replayed && "已找到原批次，未重复发送。"}
-                {unconfirmed.map((msg, index) => (
-                  <p key={msg.id || index}>
-                    {msg.channel}{msg.to && " · " + msg.to} · {statusLabels[msg.failure_kind ?? msg.status]}
-                    {msg.error && " · " + msg.error}
-                  </p>
-                ))}
-              </div>
-            }
-            action={<Button variant="ghost" shape="square" aria-label="关闭通知" icon={X} onClick={() => show(null)} />}
-          />
+        {section === "#monitors/new" && (
+          loading && !channelData ? <PageLoading section={section} label="正在加载通知通道" /> : (
+            <NewMonitor channels={usable} refresh={refresh} />
+          )
         )}
-        {section === "#overview" && (
-          <>
-            <Trend revision={recordsVersion} />
-            <Suspense fallback={null}><MonitorSummary revision={revision} /></Suspense>
-          </>
+        {section === "#monitors/status-pages" && <StatusPageManagement revision={revision} refresh={refresh} />}
+        {(section === "#dns" || section === "#dns/accounts" || section === "#dns/changes") && (
+          <Dns section={section} channels={usable} revision={revision} />
         )}
-        <Suspense fallback={<PanelLoading label={section === "#overview" ? "正在加载最近消息" : "正在加载" + pages[page].title} />}>
-          {section === "#overview" && (
-            <Messages
-              {...historyProps}
-              more={() => {
-                location.hash = "#messages"
-              }}
-            />
-          )}
-          {section === "#monitors" && (
-            <Monitors channels={usable} revision={revision} messageFeed={feed} refresh={refresh} />
-          )}
-          {section === "#dns" && <Dns channels={usable} revision={revision} />}
-          {section === "#channels" &&
-            (loading && !channels.length ? (
-              <PanelLoading label="正在加载通道" />
-            ) : (
-              <Channels
-                revision={recordsVersion}
-                channels={channels}
-                persist={persist}
-                onChange={refresh}
-                send={start}
-                onReport={show}
-              />
-            ))}
-          {section === "#messages" && <Messages {...historyProps} />}
-          {section === "#webhooks" && <Webhooks channels={channels} persist={persist} revision={revision} refresh={refresh} />}
-          {section === "#api" && <Guide />}
-          {section === "#settings" && (
-            <Settings
+        {section === "#channels" &&
+          (loading && !channelData ? (
+            <PageLoading section={section} label="正在加载通道" />
+          ) : (
+            <Channels
+              revision={recordsVersion}
               channels={channels}
-              revision={revision}
-              refresh={refresh}
-              preferences={preferences}
-              needsHistory={channels.some((c) => c.is_default && needsInbox(c, channels))}
+              persist={persist}
+              onChange={refresh}
+              send={start}
+              onReport={show}
             />
-          )}
-        </Suspense>
-      </main>
+          ))}
+        {section === "#messages" && <Messages {...historyProps} />}
+        {section === "#webhooks" && <Webhooks channels={channels} persist={persist} revision={revision} refresh={refresh} />}
+        {section === "#api" && <Guide />}
+        {section === "#settings" && (
+          <Settings
+            channels={channels}
+            revision={revision}
+            refresh={refresh}
+            preferences={preferences}
+            needsHistory={channels.some((c) => c.is_default && needsInbox(c, channels))}
+          />
+        )}
+      </Suspense>
       {draft !== undefined && (
         <Suspense fallback={null}>
           <Composer
@@ -273,21 +294,19 @@ function App() {
     window.addEventListener("session-ended", expired)
     return () => window.removeEventListener("session-ended", expired)
   }, [])
-  if (session === undefined) return <SessionLoading />
-  if (session)
-    return (
-      <NavigationProvider>
-        <Console
-          session={session}
-          authError={error}
-          logout={() => {
-            setSession(null)
-            setError("")
-          }}
-        />
-      </NavigationProvider>
-    )
-  return <Login error={error} setError={setError} setSession={setSession} />
+  if (session === null) return <Login error={error} setError={setError} setSession={setSession} />
+  return (
+    <NavigationProvider>
+      <Console
+        session={session}
+        authError={error}
+        logout={() => {
+          setSession(null)
+          setError("")
+        }}
+      />
+    </NavigationProvider>
+  )
 }
 
 function Login({
@@ -299,6 +318,7 @@ function Login({
   setError: (message: string) => void
   setSession: (session: Session) => void
 }) {
+  useSiteTitle()
   const { data, loading, error: loadError } = useRemote<LoginMethods>("auth/github", 0)
   const [pending, setPending] = useState<"token" | "github">()
   async function login(form?: HTMLFormElement) {
@@ -325,7 +345,7 @@ function Login({
           <h1>登录控制台</h1>
           {data && !data.github && (
             <p className="muted">
-              使用首次启动日志中的 <code>ADMIN_TOKEN</code> 登录。
+              使用服务端数据目录中 <code>admin.token</code> 文件里的管理令牌登录。
             </p>
           )}
           {data && !data.token_login && <p className="muted">请使用已绑定的 GitHub 账号登录。</p>}
@@ -380,7 +400,7 @@ function Login({
             </Button>
           )}
         </form>
-        <Link variant="plain" href="/status">查看服务状态</Link>
+        <Link href="/status" variant="current">查看服务状态</Link>
       </LayerCard>
     </main>
   )
@@ -395,7 +415,7 @@ createRoot(document.getElementById("root")!).render(
     <Toasty toastManager={toasts}>
       <SiteProvider>
         {/^\/status(?:\/|$)/.test(location.pathname) ? (
-          <Suspense fallback={<PanelLoading label="正在加载服务状态" />}><PublicStatus /></Suspense>
+          <Suspense fallback={<PublicStatusLoading />}><PublicStatus /></Suspense>
         ) : <App />}
       </SiteProvider>
     </Toasty>

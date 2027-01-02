@@ -172,7 +172,7 @@ export function Composer({ draft, channels, persist, onClose, onSent }: Props) {
               }}
             >
               <fieldset>
-                <legend>推送通道</legend>
+                <legend>通知通道</legend>
                 <div className="choices">
                   {available.map((ch) => (
                     <Checkbox
@@ -277,7 +277,7 @@ export function Composer({ draft, channels, persist, onClose, onSent }: Props) {
               {!persist && <p className="muted">未保存记录，仅支持同步外发。</p>}
               {persist && queued && (
                 <p className="muted">
-                  加入队列后即可关闭窗口，投递结果见「消息记录」。需要开启记录保存。
+                  加入队列后即可关闭窗口，投递结果见「推送管理 → 消息列表」。需要开启记录保存。
                 </p>
               )}
               <Alert text={error} />
