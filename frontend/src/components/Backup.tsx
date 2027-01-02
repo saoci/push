@@ -148,7 +148,7 @@ export function Backup({ refresh }: { refresh: () => void }) {
     <LayerCard className="guide-panel">
       <h2>配置备份与恢复</h2>
       <p className="muted">
-        加密备份包含通道凭据、群组成员、Webhook 规则和消息模板。登录信息、推送令牌、原接口密钥和消息记录不随配置迁移。
+        加密备份包含通道凭据、群组成员、Webhook 规则和消息模板。登录信息、推送令牌、原接口密钥、消息记录、监控和 DNS 数据不随配置迁移。
       </p>
       <ButtonGroup aria-label="配置备份操作">
         <Button icon={DownloadSimple} onClick={() => reset("export")}>导出备份</Button>

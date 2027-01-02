@@ -1,0 +1,261 @@
+.dns-view {
+  container: dns / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
+.dns-view .dns-tabs-list {
+  height: auto;
+  gap: 25px;
+  padding: 0;
+  border-color: var(--line);
+}
+.dns-tabs-list [role="tab"] {
+  padding: 7px 3px 9px;
+  font-weight: 400;
+}
+.dns-tabs-list [aria-selected="true"] {
+  font-weight: 500;
+  color: var(--blue);
+}
+.dns-panel,
+.dns-panel .dns-body {
+  min-width: 0;
+  border-radius: 10px;
+}
+.dns-panel .dns-body {
+  padding: 20px;
+  gap: 17px;
+}
+.dns-toolbar,
+.dns-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.dns-toolbar {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+.dns-toolbar > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.dns-spacer {
+  flex: 1 0 0;
+}
+.dns-toolbar .dns-search {
+  width: 238px;
+  max-width: 100%;
+}
+.dns-toolbar .dns-search input {
+  min-width: 0;
+}
+.dns-toolbar button[role="combobox"] {
+  max-width: min(200px, 100%);
+}
+.dns-toolbar button.dns-picker {
+  max-width: min(320px, 100%);
+  padding-right: 32px;
+}
+.dns-picker .truncate-text {
+  display: block;
+}
+.dns-options {
+  max-width: min(480px, 92vw);
+}
+.dns-options [role="option"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dns-actions {
+  gap: 24px;
+  justify-content: space-between;
+  max-width: 155px;
+}
+.dns-table .text-action {
+  white-space: nowrap;
+  min-height: 30px;
+}
+.dns-table .text-action:disabled {
+  color: var(--muted);
+  text-decoration: none;
+}
+.dns-table :is(th, td) {
+  text-align: left;
+  vertical-align: middle;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--line);
+}
+.dns-table th {
+  background: var(--color-kumo-tint, #f6f6f7);
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.dns-table td {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  height: 52px;
+}
+.dns-table :is(th, td):last-child {
+  width: 15%;
+}
+.dns-records :is(th, td):first-child {
+  width: 34px;
+  padding-right: 0;
+}
+.dns-records td:nth-child(4) {
+  width: 35%;
+}
+.dns-value-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.dns-small {
+  display: none;
+}
+.dns-error {
+  color: var(--text-color-kumo-danger, #bd2323);
+  overflow-wrap: anywhere;
+}
+.dns-pager {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dns-review:focus {
+  outline: none;
+}
+.dns-diff li {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.dns-diff dl > div {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 6px;
+}
+.dns-diff dt {
+  color: var(--muted);
+}
+@container dns (max-width: 850px) {
+  .dns-view .dns-tabs-list {
+    gap: 10px;
+    justify-content: space-between;
+  }
+  .dns-tabs-list [role="tab"] {
+    padding-inline: 0;
+  }
+  .dns-panel .dns-body {
+    padding: 12px;
+  }
+  .dns-toolbar {
+    gap: 7px;
+  }
+  .dns-toolbar > button:not(.dns-picker) {
+    padding-inline: 8px;
+  }
+  .dns-spacer {
+    display: none;
+  }
+  .dns-toolbar .dns-search {
+    width: 100%;
+  }
+  .dns-table,
+  .dns-table tbody {
+    display: block;
+    width: 100%;
+  }
+  .dns-table thead {
+    display: none;
+  }
+  .dns-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .dns-table tbody tr td:nth-child(n) {
+    min-width: 0;
+    max-width: 100%;
+    width: auto;
+    height: auto;
+    padding: 0;
+    border: 0;
+  }
+  .dns-table:not(.dns-records) tbody tr td:first-child {
+    width: 100%;
+    font-weight: 600;
+  }
+  .dns-records td:nth-child(2) {
+    font-weight: 600;
+  }
+  .dns-records tbody tr td:nth-child(4) {
+    width: 100%;
+  }
+  .dns-table td:last-child {
+    margin-left: auto;
+  }
+  .dns-table:is(.dns-zones, .dns-accounts) tbody tr td:first-child {
+    order: -2;
+    flex: 1 0 calc(100% - 120px);
+    width: auto;
+  }
+  .dns-table:is(.dns-zones, .dns-accounts) tbody tr td:last-child {
+    order: -1;
+  }
+  .dns-zones td:nth-child(5)::after {
+    content: " 条解析";
+  }
+  .dns-accounts td:nth-child(3)::after {
+    content: " 个域名";
+  }
+  .dns-history tbody tr td:nth-child(2) {
+    width: 100%;
+  }
+  .dns-history td:nth-child(2) p {
+    display: inline;
+    margin-left: 8px;
+  }
+  .dns-small {
+    display: inline;
+    color: var(--muted);
+  }
+  .dns-actions {
+    gap: 12px;
+  }
+}
+@container dns (max-width: 540px) {
+  .dns-toolbar:has(.dns-search) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dns-toolbar .dns-search,
+  .dns-toolbar > :nth-child(2):has(+ .dns-spacer),
+  .dns-spacer + button:last-child {
+    grid-column: 1 / -1;
+  }
+  .dns-toolbar > button,
+  .dns-toolbar button[role="combobox"] {
+    width: 100%;
+    max-width: 100%;
+  }
+  .dns-toolbar > button:not([role="combobox"]) {
+    justify-content: center;
+  }
+}
+@container dns (max-width: 340px) {
+  .dns-view .dns-tabs-list {
+    gap: 6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dns-tabs [data-kumo-part="indicator"] {
+    transition: none;
+  }
+}

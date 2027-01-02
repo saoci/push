@@ -77,6 +77,11 @@ impl Db {
         tx.batch_execute(
             "UPDATE monitors SET busy_until=0 WHERE busy_until<>0;
              UPDATE monitor_alerts SET status='unknown' WHERE status='sending';
+             UPDATE dns_changes SET status='unknown',error='服务重启，DNS 变更结果未知，请核对服务商记录'
+               WHERE status='pending';
+             UPDATE dns_notifications SET status='pending' WHERE status='waiting';
+             UPDATE dns_notifications SET status='unknown',error='服务重启，通知投递结果未知'
+               WHERE status='sending';
              UPDATE messages SET status='failed',failure_kind='unknown',
                completed_at=floor(extract(epoch FROM now()))::bigint,error='服务重启，投递结果未知'
              WHERE status='pending' AND NOT queued;",

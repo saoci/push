@@ -207,6 +207,8 @@ pub async fn start(app: &Shared) -> Result<()> {
         .run(async |db| crate::store::monitors::transitions(db).await)
         .await?;
     crate::monitor::start(app);
+    crate::store::dns::start_worker(app);
+    crate::dns::start_watch(app);
     for _ in 0..4 {
         let weak = Arc::downgrade(app);
         let wake = app.runtime.wake.clone();

@@ -3,6 +3,7 @@ services:
     image: ghcr.io/saoci/gateway:latest
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      ALLOW_LOCAL_DNS: ${ALLOW_LOCAL_DNS:-0}
     ports:
       - "8976:3000"
     restart: unless-stopped

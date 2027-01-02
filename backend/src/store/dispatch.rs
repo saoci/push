@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     auth::{self, Action, DENIED, Grant, Scope},
     delivery,
-    input::{Body, Plan},
+    input::{Body, Input, Plan},
 };
 use std::{collections::HashSet, sync::Arc};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -346,6 +346,60 @@ impl Idempotency {
         .await?;
         Ok(())
     }
+}
+
+// A group's revision includes membership and recipient edits. Each of the
+// underlying channels can also change its destination independently.
+pub(super) async fn route_versions(
+    db: &Transaction<'_>,
+    channel_id: Option<i64>,
+) -> Result<Option<String>> {
+    let Some(id) = channel_id else {
+        return Ok(None);
+    };
+    Ok(db
+        .query_one(
+            "SELECT string_agg(id::text || ':' || revision::text, ',' ORDER BY id)
+         FROM channels WHERE id=$1 OR id IN (SELECT member_id FROM members WHERE owner_id=$1)",
+            &[&id],
+        )
+        .await?
+        .try_get(0)?)
+}
+
+// Check a fixed route and reserve all its recipients in the same transaction.
+// A default route is deliberately resolved at admission time.
+pub(super) async fn reserve_notification(
+    db: &Transaction<'_>,
+    channel_id: Option<i64>,
+    versions: Option<String>,
+    cfg: &Settings,
+    mut input: Input,
+    capacity: Arc<Semaphore>,
+) -> Result<Batch> {
+    if channel_id.is_some() {
+        if versions.is_none() {
+            return Err(invalid("告警缺少通道配置版本，已取消投递"));
+        }
+        if versions != route_versions(db, channel_id).await? {
+            return Err(invalid("原通道、群组或其成员已变更，已取消投递"));
+        }
+    }
+    let grant = Grant {
+        channel_id,
+        can_status: true,
+        private: false,
+    };
+    input.asynchronous = cfg.persist;
+    reserve_targets(
+        db,
+        &Scope::All,
+        grant,
+        cfg,
+        input.normalize(false)?,
+        capacity,
+    )
+    .await
 }
 
 pub(super) async fn reserve_targets(

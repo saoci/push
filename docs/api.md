@@ -2,7 +2,7 @@
 
 [启动 Gateway](../README.md#启动) 后，在控制台「API 接入」复制当前地址的调用示例。首次启动日志中的 `ADMIN_TOKEN` 只用于登录。在「设置」中生成 `PUSH_TOKEN` 后即可发往任意已启用的通道，建议为每个调用方创建有明确权限和期限的[应用令牌](access.md)。
 
-[通道管理与 WebSocket](channels.md) · [消息模板](templates.md) · [自定义 HTTP](outbound.md) · [平台分段与投递诊断](providers.md) · [配置备份与恢复](backup.md)
+[通道管理与 WebSocket](channels.md) · [DNS 管理](dns.md) · [消息模板](templates.md) · [自定义 HTTP](outbound.md) · [平台分段与投递诊断](providers.md) · [配置备份与恢复](backup.md)
 
 ## 发送与查询
 
@@ -212,6 +212,62 @@ curl --fail-with-body -X POST "$base/api/message/$UUID/retry" \
 }
 ```
 
+## DNS 管理
+
+全部接口要求[控制台会话和 `X-Gateway-Client: web`](#控制台登录)。应用令牌、通道令牌、全局推送令牌均无权访问。时间为 Unix 秒。请使用 HTTPS 或可信的本机连接，关闭代理对这些请求和响应正文的记录。
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET /api/dns` | 返回 `providers`、`accounts`、`zones` 和 `allow_local`。账号的 `config` 仅含非密钥字段。每个域名有独立的本地 `id`、`account_id`、`name`、`group`、`count`、`synced_at`、`revision`。未知数量或时间为 `null` |
+| `POST /api/dns/accounts/verify` | 提交 `provider` 和 `config`。验证已有账号可同时提供 `id` 和 `revision`，返回 `{"count":8}`。只核对域名列表访问权限，不执行写入测试 |
+| `POST /api/dns/accounts` | 验证凭据并同步域名，201 返回账号。名称唯一，最长 80 个字符 |
+| `PUT /api/dns/accounts/{id}` | 提交完整配置和原 `revision`，返回新版账号。不可修改服务商。留空的密钥沿用原值，改动 `endpoint` 需重填密钥 |
+| `DELETE /api/dns/accounts/{id}` | 提交 `{"revision":1}`，204 移除本地账号、域名和快照，保留变更记录，服务商数据不变 |
+| `POST /api/dns/accounts/{id}/sync` | 同步该账号的域名清单，返回 `count`。已消失的域名从本地移除 |
+| `PUT /api/dns/zones/{id}` | 提交 `{"revision":1,"group":"生产"}`，204 保存本地分组，最多 60 个字符。空字符串移出分组 |
+| `GET /api/dns/zones/{id}/records` | 返回 `account_id`、`account_revision`、`zone_name`、`capabilities`、`records`、`lines`、`min_ttl`、`version`、`synced_at`、`stale` 和 `error`。远端不可用且存在快照时，`stale=true` 且 `version` 为空，仅供查看 |
+| `POST /api/dns/zones/{id}/changes` | 提交刚读取的 `version` 和同一域名的 1 至 50 项 `changes`，整个 JSON 最多 256 KiB |
+| `GET /api/dns/changes` | 返回 `total` 和 `items`。支持 `page`、`limit`（默认 20，最多 100）、`account_id`、`status` 和 `q`（域名、账号名和主机记录） |
+
+新增账号的 JSON 示例如下。可用的服务商标识、字段和原生能力以 `GET /api/dns` 中的 `providers` 为准。每项 `fields` 包含 `key`、`label`、`optional`、`secret` 和可选值 `choices`。默认 `notify=true`、`watch=false`，`channel_id=null` 跟随默认通道，数字指定通道或群组。
+
+```json
+{
+  "name": "生产",
+  "provider": "cloudflare",
+  "config": {"token": "YOUR_SCOPED_API_TOKEN"},
+  "notify": true,
+  "channel_id": null,
+  "watch": false
+}
+```
+
+验证或更新已有账号时，在请求顶层传 `"clear_secrets":["session_token"]` 可显式移除 AWS 临时令牌。仅可移除可选的密钥字段。不要同时在 `config` 中提交同名字段。验证请求不会更改已保存的凭据。
+
+打开记录页时，请核对 `account_id`、`account_revision` 和 `zone_name` 与所选账号、域名一致。不一致时重新读取账号与域名列表。操作以本次返回的 `capabilities` 为准，`types` 为空表示整个区域只读。`scope` 的值为 `record`、`rrset` 或 `zone`，分别表示单条、记录集和整域写入。
+
+新增、更新和删除使用同一个变更接口。新增时省略记录 `id`，更新时提交从最新列表取得的完整记录并保留字符串 `id`，删除只需 `action` 和 `id`。记录字段和不同写入范围见[服务商说明](dns.md#解析记录)。
+
+```json
+{
+  "version": "VERSION_FROM_RECORDS",
+  "changes": [
+    {"action":"create","record":{"name":"www","type":"A","ttl":300,"value":"192.0.2.10"}}
+  ]
+}
+```
+
+写入前检查完整列表与计划。HTTP 400 表示请求无效，409 表示版本冲突或账号重名，502 表示读取服务商数据失败，503 表示服务暂不可用。收到冲突请重新读取并核对差异。进入执行阶段后按顺序逐项回读确认，HTTP 200 时仍须检查返回的 `status`、`completed`、`total` 和 `error`。返回的 `id` 对应变更记录。
+
+| 字段 | 含义 |
+| --- | --- |
+| `status` | `pending` 处理中（仅历史查询）、`success` 已确认、`failed` 明确失败、`partial` 部分已确认、`unknown` 无法确认 |
+| `action` | `create`、`update`、`delete`、`batch`、`external`（检查到变化）、`verify`、`sync`、`account` |
+| `details` | 记录的 `before` 和 `after`，不存在的一侧为 `null`。只保存脱敏摘要，最多 50 项。对照 `completed` 判断哪些计划已确认 |
+| `notification` | `off`、`pending`、`queued`、`sending`、`success`、`failed`、`unknown`。另有 `notify_error` 和可查询时的消息批次 `batch` |
+
+超时、HTTP 500、中断或部分完成时请先核对历史和服务商现状。不要自动重发写请求。一个批次可能产生多个服务商调用，已成功的步骤不会自动撤销。通知投递失败不改变 DNS 结果。
+
 ## Webhook
 
 **接收事件**　在「Webhook」新建接口，选择 GitHub 版本发布、GitLab 流水线、Grafana 告警或 Uptime Kuma 监控预设，使用附带的示例预览效果。创建时选择固定通道、固定群组或跟随系统默认通道，复制只显示一次的接口地址。下面的请求适用于 GitHub 版本发布预设。
@@ -333,4 +389,4 @@ UPDATE github_auth SET token_login=TRUE WHERE id=1;
 - **出站**　默认禁止访问本地和私网目标。确需连接内网 Webhook、OneBot、Bark 或 SMTP 时才设置 `ALLOW_LOCAL_WEBHOOKS=1`。
 - **留存**　记录默认长期保存。设置保留天数后按小时清理，`0` 表示永久。关闭保存前须将默认通道改为外部通道或不含本地收件箱的群组。关闭后仅支持同步外发，新消息无法查询状态、重试或分享。清理会跳过排队和发送中的任务。
 - **分享**　默认关闭。启用并设置服务地址后，持有 `/message/{随机密钥}` 链接的人可阅读对应消息。可为新链接设置默认有效期，单条消息可独立撤销或重新生成。关闭分享或更换地址会撤销全部已有链接。
-- **存储**　[配置 PostgreSQL 连接](../README.md#启动)后首次启动会自动建表。每个 schema 仅运行一个实例。升级前先停服，备份 PostgreSQL 数据库和 `DATA_DIR/admin.token`（容器内为 `/data/admin.token`），再用新镜像连接同一数据库并挂载同一目录。
+- **存储**　[配置 PostgreSQL 连接](../README.md#启动)后首次启动会自动建表。每个 schema 仅运行一个实例。升级前先停服，备份 PostgreSQL 数据库、`DATA_DIR/admin.token` 和已生成的 `DATA_DIR/dns.key`（容器内目录为 `/data`），再用新镜像连接同一数据库并挂载同一目录。

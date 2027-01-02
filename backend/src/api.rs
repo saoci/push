@@ -1,5 +1,6 @@
 pub mod backup;
 pub mod compat;
+pub mod dns;
 pub mod github;
 pub mod history;
 pub mod hooks;

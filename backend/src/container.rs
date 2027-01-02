@@ -31,8 +31,11 @@ fn secure(path: &Path, directory: bool, id: u32) -> io::Result<()> {
 
 fn prepare(dir: &Path, id: u32) -> io::Result<()> {
     secure(dir, true, id)?;
-    secure(&dir.join("admin.token"), false, id)
-        .map_err(|e| io::Error::new(e.kind(), format!("admin.token: {e}")))
+    for name in ["admin.token", "dns.key"] {
+        secure(&dir.join(name), false, id)
+            .map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))?;
+    }
+    Ok(())
 }
 
 pub fn initialize() -> io::Result<()> {

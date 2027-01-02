@@ -3,6 +3,7 @@ mod auth;
 #[cfg(unix)]
 mod container;
 mod delivery;
+mod dns;
 mod input;
 mod monitor;
 mod render;
@@ -41,6 +42,7 @@ impl IntoResponse for Error {
 
 struct App {
     db: store::Db,
+    dns: dns::Service,
     auth: auth::Auth,
     github: api::github::Github,
     local_hooks: bool,
@@ -55,6 +57,7 @@ type Shared = Arc<App>;
 
 fn router(state: Shared) -> Router {
     let admin = Router::new()
+        .merge(api::dns::routes())
         .route("/session", delete(auth::logout))
         .route("/site", put(api::manage::update_site))
         .route("/backup/export", post(api::backup::export))
@@ -308,6 +311,7 @@ async fn serve_app(
     let app = App {
         auth,
         db,
+        dns: dns::Service::new(dir, env::var("ALLOW_LOCAL_DNS").as_deref() == Ok("1")),
         github: Default::default(),
         aliases: api::compat::aliases(&env::var("PUSH_ALIASES").unwrap_or_default())?,
         local_monitors: env::var("ALLOW_LOCAL_MONITORS").as_deref() == Ok("1"),

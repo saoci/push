@@ -1,26 +1,7 @@
 use super::*;
-use crate::auth::{Grant, Scope};
+pub(super) use dispatch::route_versions;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
-
-// Group edits (including recipients) bump the owner's revision. A member's
-// own destination can also change independently of its group.
-pub(super) async fn route_versions(
-    db: &Transaction<'_>,
-    channel_id: Option<i64>,
-) -> Result<Option<String>> {
-    let Some(id) = channel_id else {
-        return Ok(None);
-    };
-    Ok(db
-        .query_one(
-            "SELECT string_agg(id::text || ':' || revision::text, ',' ORDER BY id)
-         FROM channels WHERE id=$1 OR id IN (SELECT member_id FROM members WHERE owner_id=$1)",
-            &[&id],
-        )
-        .await?
-        .try_get(0)?)
-}
 
 // Queue-backed notifications and synchronous sends use the same admission,
 // channel expansion and storage checks as regular messages.
@@ -51,26 +32,10 @@ pub async fn reserve_alert(
     let input = Input {
         title: row.try_get("custom_title")?,
         content: row.try_get("custom_content")?,
-        asynchronous: cfg.persist,
         ..Default::default()
     };
-    let grant = Grant {
-        channel_id,
-        can_status: true,
-        private: false,
-    };
-    let result = match (channel_id, versions) {
-        (Some(_), None) => Err(invalid("告警缺少通道配置版本，已取消投递")),
-        (Some(_), expected) if expected != route_versions(db, channel_id).await? => {
-            Err(invalid("原通道、群组或其成员已变更，已取消投递"))
-        }
-        _ => match input.normalize(false) {
-            Ok(plan) => {
-                dispatch::reserve_targets(db, &Scope::All, grant, &cfg, plan, capacity).await
-            }
-            Err(e) => Err(e),
-        },
-    };
+    let result =
+        dispatch::reserve_notification(db, channel_id, versions, &cfg, input, capacity).await;
     let batch = match result {
         Ok(batch) => {
             let status = if cfg.persist { "queued" } else { "sending" };
@@ -98,6 +63,7 @@ pub async fn reserve_alert(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::Scope;
 
     fn webhook(path: &str) -> Edit {
         Edit {

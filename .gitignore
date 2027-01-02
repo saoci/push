@@ -3,6 +3,7 @@
 /frontend/dist/
 data/
 admin.token
+dns.key
 *.db*
 *.sqlite*
 .env

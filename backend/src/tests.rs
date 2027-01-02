@@ -1,6 +1,7 @@
 mod access;
 mod backup;
 mod channel_ops;
+mod dns;
 mod github;
 mod hooks;
 mod monitors;
@@ -21,6 +22,7 @@ struct Site {
     router: Router,
     cookie: String,
     db: store::Db,
+    dir: tempfile::TempDir,
 }
 
 impl Site {
@@ -38,8 +40,10 @@ impl Site {
         runtime: runtime::Runtime,
     ) -> Self {
         let db = store::Db::test().await;
+        let dir = tempfile::tempdir().unwrap();
         let app = Arc::new(App {
             db: db.clone(),
+            dns: crate::dns::Service::new(dir.path(), local_hooks),
             auth: auth::Auth::new(ADMIN.into()).unwrap(),
             github,
             local_hooks,
@@ -56,6 +60,7 @@ impl Site {
             router,
             cookie: String::new(),
             db,
+            dir,
         };
         let login = site.request("POST", "/api/session", ADMIN, "", "").await;
         assert_eq!(login.status(), 200);

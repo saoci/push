@@ -61,7 +61,7 @@ docker logs gateway
 
 从首次启动日志中复制 `ADMIN_TOKEN`，打开 [http://127.0.0.1:8976](http://127.0.0.1:8976) 登录。远程访问时，将 `127.0.0.1` 换成服务器 IP。
 
-通道、消息、队列、监控、状态页及其他业务数据都保存在 PostgreSQL 中。管理令牌单独保存在宿主机的 `./data/admin.token`。完整备份需同时保留 PostgreSQL 数据库和管理令牌。
+通道、消息、队列、监控、状态页和 DNS 数据保存在 PostgreSQL 中。管理令牌保存在宿主机的 `./data/admin.token`。**完整备份**需同时保留 PostgreSQL 数据库和 `./data/` 中的文件，包括启用 DNS 管理后生成的 `dns.key`。
 
 ## 服务监控
 
@@ -76,6 +76,14 @@ docker logs gateway
 如果通过反向代理只公开状态页，请精确放行需要的 `/status` 和 `/api/status`，或每个子页对应的 `/status/{slug}` 与 `/api/status/{slug}`，另需放行 `/api/site`、`/assets/` 下的静态文件和 `/gateway.svg` 的读取。保留管理接口 `/api/status-pages` 的访问限制。不要在代理缓存中保留已下线的页面数据。
 
 默认禁止探测回环和内网地址。确需检测内网服务时，给 Gateway 进程设置 `ALLOW_LOCAL_MONITORS=1`，与 `ALLOW_LOCAL_WEBHOOKS` 相互独立。容器内的 `127.0.0.1` 指向容器自身。监控数据随 PostgreSQL 数据库备份，控制台的配置导出不包含监控。详见[监控接口、心跳示例与留存规则](docs/api.md#服务监控)。
+
+## DNS 管理
+
+登录后进入「DNS 管理 → 添加账号」，选择服务商，填写凭据并验证连接。保存时同步域名。在「域名管理」按账号和分组筛选，点击「管理解析」可编辑、复制、删除记录或批量修改 IP。提交前请核对账号、域名和变更内容。「变更记录」分别显示解析结果和通知投递结果。
+
+支持 [23 个服务商和自建平台](docs/dns.md)。通知可以跟随默认通道或指定通道、群组。按账号开启「检查外部变更」后，Gateway 还会定期检查已同步的域名。DNS 管理与推送服务共用 Rust 进程、数据库和数据目录，无需增加容器或端口。
+
+首次保存账号时会生成 `DATA_DIR/dns.key`（容器内为 `/data/dns.key`），用于加密服务商凭据和解析快照。请立即安全备份。控制台的配置导出不包含 DNS 账号和快照。仅在需要连接可信内网 DNS 管理接口时设置 `ALLOW_LOCAL_DNS=1`。使用 Compose 时可将此项加入根目录的 `.env`，再执行 `docker compose up -d`。
 
 ## 本地开发与测试
 

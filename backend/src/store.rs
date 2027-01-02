@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod dns;
 pub mod hooks;
 pub mod monitors;
 pub mod templates;
@@ -18,6 +19,7 @@ impl From<tokio_postgres::Error> for Error {
         if err.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) {
             return match err.as_db_error().and_then(|e| e.constraint()) {
                 Some("channels_name_key") => DUPLICATE,
+                Some("dns_accounts_name_key") => Error(StatusCode::CONFLICT, "DNS 账号名称已存在"),
                 _ => Error(StatusCode::CONFLICT, "记录已存在"),
             };
         }

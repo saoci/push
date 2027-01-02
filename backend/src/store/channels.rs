@@ -423,6 +423,16 @@ impl Db {
             if referenced {
                 return Err(invalid("请先解除群组、Webhook 或服务监控对该通道的引用"));
             }
+            if db
+                .query_opt(
+                    "SELECT 1 FROM dns_accounts WHERE channel_id=$1 LIMIT 1",
+                    &[&id],
+                )
+                .await?
+                .is_some()
+            {
+                return Err(invalid("请先解除 DNS 账号对该通道的引用"));
+            }
             db.execute("DELETE FROM channels WHERE id=$1", &[&id])
                 .await?;
             Ok(())

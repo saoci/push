@@ -7,6 +7,15 @@ repository = "https://github.com/saoci/gateway"
 description = "Self-hosted, single-user message delivery service"
 
 [dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+encoding_rs = "0.8"
+hex = "0.4"
+idna = "1"
+md-5 = "0.11"
+quick-xml = { version = "0.42", features = ["serialize"] }
+scraper = { version = "0.24", default-features = false }
+url = "2"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "query", "tokio", "ws"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util"] }
 tokio-postgres = { version = "0.7", features = ["array-impls"] }

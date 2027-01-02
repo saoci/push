@@ -28,7 +28,7 @@ pub async fn client(url: &Url, local: bool) -> Delivery<Client> {
     checked_client(url, local, false).await
 }
 
-pub(super) async fn checked_client(url: &Url, local: bool, private_only: bool) -> Delivery<Client> {
+pub(crate) async fn checked_client(url: &Url, local: bool, private_only: bool) -> Delivery<Client> {
     let builder = Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(12));

@@ -162,7 +162,13 @@ export function reason(error: unknown) {
   return error instanceof Error ? error.message : "请求失败，请稍后重试"
 }
 
-export class UnconfirmedRequest extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message)
+  }
+}
+
+export class UnconfirmedRequest extends ApiError {}
 
 interface RequestOptions {
   token?: string
@@ -201,10 +207,11 @@ export async function api<T>(
   if (path === "send" && response.ok && !Array.isArray(json?.results))
     throw new UnconfirmedRequest("未收到有效的投递结果")
   if (!response.ok || !json) {
-    const Failure = response.status >= 500 || response.status === 408 ? UnconfirmedRequest : Error
+    const Failure = response.status >= 500 || response.status === 408 ? UnconfirmedRequest : ApiError
     throw new Failure(
       json?.message ||
         (response.status === 413 ? "消息超出长度限制" : "请求失败，HTTP " + response.status),
+      response.status,
     )
   }
   return json as T

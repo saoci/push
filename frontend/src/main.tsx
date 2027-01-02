@@ -26,6 +26,7 @@ import { useLive } from "./hooks/useLive"
 import "./styles.css"
 
 const Monitors = lazy(() => import("./pages/Monitors"))
+const Dns = lazy(() => import("./pages/Dns"))
 const PublicStatus = lazy(() => import("./pages/PublicStatus"))
 const MonitorSummary = lazy(() => import("./components/MonitorSummary"))
 const Messages = lazy(() => import("./pages/Messages"))
@@ -157,7 +158,7 @@ function Console({
             onClick={refresh}
           />
           <Button
-            variant={section === "#monitors" ? "secondary" : "primary"}
+            variant={section === "#monitors" || section === "#dns" ? "secondary" : "primary"}
             icon={PaperPlaneTilt}
             disabled={!selected}
             onClick={() => start(selected)}
@@ -206,6 +207,7 @@ function Console({
           {section === "#monitors" && (
             <Monitors channels={usable} revision={revision} messageFeed={feed} refresh={refresh} />
           )}
+          {section === "#dns" && <Dns channels={usable} revision={revision} />}
           {section === "#channels" &&
             (loading && !channels.length ? (
               <PanelLoading label="正在加载通道" />
