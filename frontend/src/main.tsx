@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { PanelLoading, SessionLoading } from "./components/Loading"
-import { Banner, Button, LayerCard, KumoLocaleProvider, RefreshButton, Toasty, useSidebar } from "@cloudflare/kumo"
+import { Banner, Button, LayerCard, Link, KumoLocaleProvider, RefreshButton, Toasty, useSidebar } from "@cloudflare/kumo"
 import { GithubLogo, PaperPlaneTilt, X } from "@phosphor-icons/react"
 import { Navigation, NavigationProvider, NavigationToggle, pages } from "./components/Navigation"
 import {
@@ -373,7 +373,7 @@ function Login({
             </Button>
           )}
         </form>
-        <a href="/status" className="text-action">查看服务状态</a>
+        <Link variant="plain" href="/status">查看服务状态</Link>
       </LayerCard>
     </main>
   )

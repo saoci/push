@@ -138,7 +138,7 @@ export function DnsChanges({ index, revision }: { index: DnsIndex; revision: num
                 <Table.Cell>
                   <span className={e.notification === "failed" ? "dns-error" : ""}>{noticeLabels[e.notification]}</span>
                 </Table.Cell>
-                <Table.Cell><button className="text-action" onClick={() => inspect(e)}>查看</button></Table.Cell>
+                <Table.Cell><Button variant="ghost" size="sm" className="text-action" onClick={() => inspect(e)}>查看</Button></Table.Cell>
               </Table.Row>
             ))}
           </Table.Body>

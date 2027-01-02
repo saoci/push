@@ -116,8 +116,14 @@ test("子页独立请求、跨协议分组并在下线后移除页面品牌和�
     expect(icon.href).toBe(logo)
     expect(container.querySelector("img")!.getAttribute("src")).toBe(logo)
     const names = (selector: string) => [...container.querySelectorAll(selector)].map((el) => el.textContent)
-    expect(names("summary h2")).toEqual(["网站", "开发者", "心跳监控"])
+    expect(names(".status-section h2")).toEqual(["网站2 项服务", "开发者1 项服务", "心跳监控1 项服务"])
     expect(names("h3")).toEqual(["博客", "检查端口", "网关", "计划任务"])
+    const toggle = container.querySelector<HTMLButtonElement>(".status-section h2 button")!
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    await act(() => toggle.click())
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    await act(() => toggle.click())
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
     const search = container.querySelector<HTMLInputElement>('input[type="search"]')!
     await act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "网站")

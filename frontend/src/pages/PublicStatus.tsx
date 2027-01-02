@@ -1,5 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useState } from "react"
-import { Button, Input, RefreshButton } from "@cloudflare/kumo"
+import { Button, Collapsible, Input, RefreshButton } from "@cloudflare/kumo"
 import { CaretDown, CheckCircle, ClockCountdown, MagnifyingGlass, PauseCircle, Pulse, WarningCircle, Wrench } from "@phosphor-icons/react"
 import { useRemote } from "../api"
 import { Brand, defaultLogo, defaultSite, SiteContext } from "../components/Brand"
@@ -103,15 +103,16 @@ function Services({ items, at, announcements }: PublicStatusData) {
         {states.map((status) => {
           const checked = selected.includes(status)
           return (
-            <button
+            <Button
               key={status}
+              variant="ghost"
               data-status={status}
               aria-pressed={checked}
               onClick={() => select(checked ? selected.filter((v) => v !== status) : [...selected, status])}
             >
               {statusLabel[status]}
               <strong>{counts(status)}</strong>
-            </button>
+            </Button>
           )
         })}
       </div>
@@ -129,13 +130,15 @@ function Services({ items, at, announcements }: PublicStatusData) {
       {matches.map(({ key, title, rows: group }) => {
         if (!group.length) return null
         return (
-          <details className="status-section" key={key} open>
-            <summary>
-              <CaretDown size={16} aria-hidden />
-              <h2>{title}</h2>
-              <span className="muted">{group.length} 项服务</span>
-            </summary>
-            <div className="status-services">
+          <Collapsible.Root className="status-section" key={key} defaultOpen>
+            <h2>
+              <Collapsible.Trigger className="status-toggle">
+                <CaretDown size={16} aria-hidden />
+                {title}
+                <span className="muted">{group.length} 项服务</span>
+              </Collapsible.Trigger>
+            </h2>
+            <Collapsible.Panel className="status-services">
               {group.map((item, i) => {
                 const Icon = icons[item.status]
                 return (
@@ -154,8 +157,8 @@ function Services({ items, at, announcements }: PublicStatusData) {
                 <span>{length - 1} 天前</span>
                 <span>今天</span>
               </div>
-            </div>
-          </details>
+            </Collapsible.Panel>
+          </Collapsible.Root>
         )
       })}
       {count > 0 && (

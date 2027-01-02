@@ -96,7 +96,7 @@ async function change(field: HTMLInputElement, value: string) {
   await act(async () => {
     const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
     Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(field, value)
-    field.dispatchEvent(new Event("input", { bubbles: true }))
+    field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: value ? "insertText" : "deleteContentBackward" }))
   })
 }
 
@@ -160,6 +160,30 @@ test("更换服务地址后清空之前输入的密钥，不向新地址发送�
   await change(input("key"), "new")
   await click("验证连接")
   expect(json(fetch.mock.calls[0][1]).config).toEqual({ endpoint: "https://new.test", region: "intl", key: "new" })
+})
+
+test("选择已有分组后提交所选名称", async () => {
+  const fetch = vi.fn(async (_path: string, _options: RequestInit) => new Response(null, { status: 204 }))
+  vi.stubGlobal("fetch", fetch)
+  await mount(<ZoneGroup zone={zone} account={account.name} groups={["服务", "生产"]} close={vi.fn()} saved={vi.fn()} />)
+  await change(input("group"), "生")
+  const option = document.querySelector<HTMLElement>('[role="option"]')!
+  expect(option.textContent).toBe("生产")
+  await act(() => option.click())
+  expect(input("group").value).toBe("生产")
+  await submit("dns-group")
+  expect(json(fetch.mock.calls[0][1])).toEqual({ group: "生产", revision: zone.revision })
+})
+
+test.each([" 新名称 ", ""])("有候选分组时仍可输入新名称或留空移出分组：%j", async (value) => {
+  const fetch = vi.fn(async (_path: string, _options: RequestInit) => new Response(null, { status: 204 }))
+  vi.stubGlobal("fetch", fetch)
+  await mount(<ZoneGroup zone={zone} account={account.name} groups={["服务", "生产"]} close={vi.fn()} saved={vi.fn()} />)
+  expect(input("group").value).toBe(zone.group)
+  expect(input("group").maxLength).toBe(60)
+  await change(input("group"), value)
+  await submit("dns-group")
+  expect(json(fetch.mock.calls[0][1])).toEqual({ group: value.trim(), revision: zone.revision })
 })
 
 test("分组保存和删除账号只向本地资源提交对应版本", async () => {

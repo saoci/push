@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Badge, Button, ClipboardText, LayerCard, LayerDialog as Dialog, Tooltip } from "@cloudflare/kumo"
+import { Badge, Button, ClipboardText, LayerCard, Link, LayerDialog as Dialog, Tooltip } from "@cloudflare/kumo"
 import { ArrowLeft, ArrowSquareOut, Globe, PencilSimple, Plus, Trash } from "@phosphor-icons/react"
 import { api, reason, useRemote } from "../api"
 import type { Monitor } from "../monitors"
@@ -48,9 +48,9 @@ export function StatusPageLinks({ monitor }: { monitor: Monitor }) {
         {pages.map((p) => (
           <div key={p.slug}>
             {p.published ? (
-              <a className="text-action" href={statusPath(p.slug)} target="_blank" rel="noopener noreferrer">
+              <Link variant="plain" href={statusPath(p.slug)} target="_blank" rel="noopener noreferrer">
                 {p.title} · {p.name} <ArrowSquareOut size={13} aria-hidden />
-              </a>
+              </Link>
             ) : <span className="muted">{p.title} · {p.name}（草稿）</span>}
           </div>
         ))}
@@ -146,9 +146,9 @@ export function StatusPages({ monitors, revision, feed, refresh, close }: Props)
                             labels={{ copyAction: "复制 " + page.title + " 的链接" }}
                             tooltip={{ text: "复制链接", copiedText: "已复制链接" }}
                           />
-                          <a className="text-action inline-item" href={path} target="_blank" rel="noopener noreferrer">
+                          <Link variant="plain" className="inline-item" href={path} target="_blank" rel="noopener noreferrer">
                             查看 <ArrowSquareOut size={15} />
-                          </a>
+                          </Link>
                         </>
                       ) : <code className="muted">{path}</code>}
                     </div>

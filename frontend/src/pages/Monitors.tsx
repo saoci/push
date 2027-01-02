@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react"
-import { Button, Empty, Input, LayerCard } from "@cloudflare/kumo"
+import { Button, Empty, Input, LayerCard, Link } from "@cloudflare/kumo"
 import { ArrowSquareOut, BellSlash, CaretRight, Plus, Pulse } from "@phosphor-icons/react"
 import { useRemote, type Channel } from "../api"
 import { Alert, notify } from "../components/Common"
@@ -57,9 +57,9 @@ function MonitorList({ items, hidden, inspect, add, manage }: ListProps) {
       <LayerCard.Secondary className="panel-head wrap-items">
         <h2>监控列表</h2>
         <div className="inline-item wrap-items">
-          <a className="text-action inline-item" href="/status" target="_blank" rel="noopener noreferrer">
+          <Link variant="plain" className="inline-item" href="/status" target="_blank" rel="noopener noreferrer">
             公开状态页 <ArrowSquareOut size={16} />
-          </a>
+          </Link>
           <Button onClick={manage}>管理状态页</Button>
           <Button variant="primary" icon={Plus} onClick={add}>添加监控</Button>
         </div>
@@ -106,7 +106,7 @@ function MonitorList({ items, hidden, inspect, add, manage }: ListProps) {
               const { id, config, state, day, days } = monitor
               return (
                 <div className="monitor-row" key={id}>
-                  <button className="monitor-name" onClick={() => inspect(id)} aria-label={config.name}>
+                  <Button variant="ghost" className="monitor-name" onClick={() => inspect(id)} aria-label={config.name}>
                     <span className="inline-item">
                       <span className="dot" data-monitor-status={state.status} title={statusLabel[state.status]} />
                       <strong className="truncate-text">{config.name}</strong>
@@ -118,7 +118,7 @@ function MonitorList({ items, hidden, inspect, add, manage }: ListProps) {
                     <span className="muted truncate-text">
                       {config.kind === "heartbeat" ? "心跳 · 每 " + heartbeatInterval(config.interval) : config.target.split("?")[0]}
                     </span>
-                  </button>
+                  </Button>
                   <UptimeBar days={days} name={config.name} />
                   <div className="monitor-result" data-monitor-status={state.status}>
                     {statusLabel[state.status]}

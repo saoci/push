@@ -66,14 +66,17 @@
 }
 .monitor-name {
   display: grid;
+  width: 100%;
+  height: auto;
+  padding: 0;
   gap: 3px;
   min-width: 0;
   text-align: left;
 }
-.monitor-name > .inline-item {
+.monitor-name .inline-item {
   min-width: 0;
 }
-.monitor-name > .muted {
+.monitor-name .muted {
   padding-left: 18px;
   font-size: 13px;
 }

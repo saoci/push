@@ -75,9 +75,9 @@ function RecordValue({ value }: { value: string }) {
   return (
     <>
       <p className={expanded ? "body-text" : "body-text dns-value-preview"}>{value}</p>
-      <button className="text-action" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+      <Button variant="ghost" size="sm" className="text-action" aria-expanded={expanded} onClick={() => expand(!expanded)}>
         {expanded ? "收起记录值" : "展开记录值"}
-      </button>
+      </Button>
     </>
   )
 }
@@ -197,7 +197,7 @@ function RecordList(props: Props & { zone: DnsDomain }) {
           <span>已选 {picked.length} / {changeLimit} 条</span>
           <Button size="sm" disabled={disabled || !replaceable} onClick={() => open("replace", picked)}>批量修改 IP</Button>
           <Button size="sm" disabled={disabled} onClick={() => open("delete", picked)}>批量删除</Button>
-          <button className="text-action" onClick={() => setSelection(undefined)}>取消选择</button>
+          <Button variant="ghost" size="sm" className="text-action" onClick={() => setSelection(undefined)}>取消选择</Button>
           {!replaceable && <span className="muted">批量修改 IP 需选择同一类型的 A 或 AAAA 记录。</span>}
         </div>
       )}
@@ -253,7 +253,7 @@ function RecordList(props: Props & { zone: DnsDomain }) {
                 <Table.Cell>
                   {!writable(r) ? <span className="muted">只读</span> : (
                     <div className="dns-actions">
-                      <button className="text-action" disabled={disabled} onClick={() => open("update", [r])}>编辑</button>
+                      <Button variant="ghost" size="sm" className="text-action" disabled={disabled} onClick={() => open("update", [r])}>编辑</Button>
                       <More label={r.name + " " + r.type + " 记录的更多操作"} disabled={disabled}>
                         <Menu.Item icon={Copy} onClick={() => open("copy", [r])}>复制为新记录</Menu.Item>
                         {provider.status && (

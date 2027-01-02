@@ -267,10 +267,10 @@ function ZoneDates({ zone, disabled, reload }: { zone: DnsDomain; disabled: bool
             {zone.expiry_notify && <p className="muted">{zone.account.notify ? "已开启提醒" : "提醒已暂停"}</p>}
           </>
         ) : (
-          <button type="button" className="text-action" title={zone.rdap_error || undefined}
+          <Button variant="ghost" size="sm" type="button" className="text-action" title={zone.rdap_error || undefined}
             disabled={disabled || checking || zone.rdap_pending} onClick={lookup}>
             {checking || zone.rdap_pending ? "查询中…" : zone.rdap_error ? "查询失败 · 重试" : zone.checked_at ? "未公开 · 重查" : "查询时间"}
-          </button>
+          </Button>
         )}
       </Table.Cell>
     </>
@@ -301,7 +301,7 @@ function Zones(props: Directory & { groups: string[]; open: (id: number) => void
   }
   const SortIcon = sort === "ascending" ? ArrowUp : sort === "descending" ? ArrowDown : ArrowsDownUp
   const sortButton = (
-    <button
+    <Button variant="ghost" size="sm"
       type="button" className="dns-expiry-sort" data-direction={sort}
       aria-label={sort === "none" ? "按到期时间升序排列" : sort === "ascending" ? "按到期时间降序排列" : "恢复默认排序"}
       onClick={() => {
@@ -310,7 +310,7 @@ function Zones(props: Directory & { groups: string[]; open: (id: number) => void
       }}
     >
       到期时间 <SortIcon size={15} aria-hidden />
-    </button>
+    </Button>
   )
   const { rows, page } = slicePage(filtered, current)
   const pending = filtered.filter((z) => z.rdap_pending).length
@@ -370,7 +370,7 @@ function Zones(props: Directory & { groups: string[]; open: (id: number) => void
             {rows.map((z) => (
               <Table.Row key={z.id}>
                 <Table.Cell>
-                  <button className="text-action" onClick={() => open(z.id)}>{z.display}</button>
+                  <Button variant="ghost" size="sm" className="text-action" onClick={() => open(z.id)}>{z.display}</Button>
                   {z.remark && <p className="muted dns-zone-remark">{z.remark}</p>}
                 </Table.Cell>
                 <Table.Cell>{z.provider.name}</Table.Cell>
@@ -383,7 +383,7 @@ function Zones(props: Directory & { groups: string[]; open: (id: number) => void
                 <Table.Cell aria-label={"记录数 " + (z.count ?? "未知")}>{z.count ?? "—"}</Table.Cell>
                 <Table.Cell>
                   <div className="dns-actions">
-                    <button className="text-action" onClick={() => open(z.id)}>管理解析</button>
+                    <Button variant="ghost" size="sm" className="text-action" onClick={() => open(z.id)}>管理解析</Button>
                     <More label={z.label + " 的更多操作"} disabled={disabled}>
                       <Menu.Item icon={Gear} onClick={() => edit({ action: "group", zone: z })}>域名设置</Menu.Item>
                       <Menu.Item icon={PencilSimple} onClick={() => edit({ action: "edit", account: z.account })}>编辑账号</Menu.Item>
@@ -450,7 +450,7 @@ function Accounts(props: Directory & { channels: Channel[] }) {
                 </Table.Cell>
                 <Table.Cell>
                   <div className="dns-actions">
-                    <button className="text-action" disabled={disabled} onClick={() => edit({ action: "edit", account: a })}>编辑</button>
+                    <Button variant="ghost" size="sm" className="text-action" disabled={disabled} onClick={() => edit({ action: "edit", account: a })}>编辑</Button>
                     <More label={a.name + " 的更多操作"} disabled={disabled}>
                       <Menu.Item icon={ArrowsClockwise} onClick={() => sync([a])}>同步此账号</Menu.Item>
                       <Menu.Separator />

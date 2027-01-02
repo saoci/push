@@ -77,6 +77,9 @@
   margin-block: 32px 22px;
 }
 .status-filters button {
+  display: block;
+  width: 100%;
+  height: auto;
   border: 1px dashed var(--line);
   border-radius: 6px;
   text-align: left;
@@ -85,7 +88,7 @@
   font-size: 13px;
 }
 .status-filters button:hover,
-.status-section summary:hover {
+.status-toggle:hover {
   background: var(--soft);
 }
 .status-filters strong {
@@ -134,32 +137,29 @@
 .status-section:last-of-type {
   border-bottom: 1px solid var(--line);
 }
-.status-section summary,
+.status-toggle,
 .status-service {
   display: flex;
   gap: 10px;
   align-items: center;
 }
-.status-section summary {
-  list-style: none;
-  cursor: pointer;
+.status-toggle {
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
   padding: 18px 14px;
 }
-.status-section summary::-webkit-details-marker {
-  display: none;
-}
-.status-section:not([open]) summary svg {
+.status-toggle[aria-expanded="false"] svg {
   transform: rotate(-90deg);
 }
-.status-section summary h2 {
-  overflow-wrap: anywhere;
-}
-.status-section summary svg,
-.status-section summary span {
+.status-toggle svg,
+.status-toggle span {
   flex: none;
 }
-.status-section summary span {
+.status-toggle span {
   margin-left: auto;
+  font-weight: 400;
   font-size: 13px;
 }
 .status-services {
@@ -234,8 +234,7 @@
   cursor: crosshair;
   touch-action: pan-y;
 }
-.uptime-bar:focus-visible,
-.status-section summary:focus-visible {
+.uptime-bar:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
@@ -296,7 +295,7 @@
   .status-services {
     padding-inline: 26px 8px;
   }
-  .status-section summary {
+  .status-toggle {
     padding-inline: 8px;
   }
 }
@@ -312,7 +311,7 @@
     font-size: 12px;
   }
   .status-services,
-  .status-section summary {
+  .status-toggle {
     padding-inline: 0;
   }
   .status-filters {

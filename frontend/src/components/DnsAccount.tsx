@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Button, Input, LayerDialog as Dialog, Select, Switch } from "@cloudflare/kumo"
+import { Autocomplete, Button, Input, LayerDialog as Dialog, Select, Switch } from "@cloudflare/kumo"
 import { api, reason, type Channel } from "../api"
 import { channelReady, type DnsAccount, type DnsIndex, type DnsZone } from "../dns"
 import { DnsZoneChecklist, type ZoneChoice } from "./DnsZoneChecklist"
@@ -344,18 +344,24 @@ export function ZoneGroup({ zone, account, groups, close, saved, notifications, 
             void submit(e.currentTarget)
           }}>
             <p><strong>{zone.display ?? zone.name}</strong> · {account}</p>
-            <Input
-              label="分组名称" name="group" defaultValue={zone.group} list="dns-groups"
-              maxLength={60} description="选择已有分组或输入新名称，留空移出分组。"
-            />
-            <datalist id="dns-groups">{groups.map((g) => <option value={g} key={g} />)}</datalist>
+            <Autocomplete
+              label="分组名称" name="group" defaultValue={zone.group} items={groups}
+              description="选择已有分组或输入新名称，留空移出分组。"
+            >
+              <Autocomplete.InputGroup maxLength={60} />
+              <Autocomplete.Content className="dns-options">
+                <Autocomplete.List>
+                  {(group: string) => <Autocomplete.Item key={group} value={group}>{group}</Autocomplete.Item>}
+                </Autocomplete.List>
+              </Autocomplete.Content>
+            </Autocomplete>
             <Input label="备注" name="remark" defaultValue={zone.remark} maxLength={200} placeholder="例如，官网与邮件（仅本地保存）" />
             <div className="dns-registration">
               <div className="inline-item between">
                 <strong>注册信息</strong>
-                <button className="text-action" type="button" onClick={lookup} disabled={checking || busy || manual || dates.rdap_pending}>
+                <Button variant="ghost" size="sm" className="text-action" type="button" onClick={lookup} disabled={checking || busy || manual || dates.rdap_pending}>
                   {checking || dates.rdap_pending ? "查询中…" : dates.checked_at ? "刷新时间" : "查询时间"}
-                </button>
+                </Button>
               </div>
               {!manual && !error && dates.rdap_error && <Alert text={dates.rdap_error} />}
               {manual ? (
@@ -375,10 +381,10 @@ export function ZoneGroup({ zone, account, groups, close, saved, notifications, 
                 <small className="muted">{manual || dates.manual_dates
                   ? "手动填写后暂停自动刷新，查询到到期时间后恢复。"
                   : dates.checked_at ? "上次查询 " + timestamp(dates.checked_at) : "查询将向公开注册局发送域名。"}</small>
-                <button className="text-action" type="button" disabled={busy || checking}
+                <Button variant="ghost" size="sm" className="text-action" type="button" disabled={busy || checking}
                   onClick={() => { setManual(!manual); setError(""); if (manual && !dates.expires_at) setRemind(false) }}>
                   {manual ? "取消填写" : "手动填写"}
-                </button>
+                </Button>
               </div>
             </div>
             <Switch

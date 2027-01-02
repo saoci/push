@@ -75,6 +75,7 @@
 }
 .dns-table .text-action {
   white-space: nowrap;
+  padding-inline: 0;
   min-height: 30px;
 }
 .dns-table .text-action:disabled {
@@ -348,6 +349,8 @@
   font-weight: 400;
 }
 .dns-zones td:first-child .text-action {
+  max-width: 100%;
+  height: auto;
   text-align: left;
   white-space: normal;
   overflow-wrap: anywhere;
