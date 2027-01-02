@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useState } from "react"
 import { Button, Empty, Input, LayerCard, Link, Pagination } from "@cloudflare/kumo"
 import { ArrowSquareOut, BellSlash, CaretRight, Plus, Pulse } from "@phosphor-icons/react"
 import { useRemote, type Channel } from "../api"
@@ -64,15 +64,18 @@ interface ListProps {
 const MonitorList = memo(function MonitorList({ items, hidden, inspect, add, manage }: ListProps) {
   const [search, find] = useState("")
   const [filter, choose] = useState<Filter>("all")
-  const [page, setPage] = useState(1)
+  const [requestedPage, setPage] = useState(1)
   const length = useHistoryLength()
   const query = search.trim().toLowerCase()
   const summary = useMemo(() => hidden ? null : summarize(items, filter, query), [hidden, items, filter, query])
+  const pages = Math.max(1, Math.ceil((summary?.visible.length ?? 0) / pageSize))
+  const page = Math.min(requestedPage, pages)
+  useEffect(() => {
+    // Remember a live page reduction, but not a temporarily hidden list.
+    if (!hidden && page !== requestedPage) setPage(page)
+  }, [hidden, page, requestedPage])
   if (!summary) return null
   const { visible, counts, successes, total } = summary
-  const pages = Math.max(1, Math.ceil(visible.length / pageSize))
-  // A live update can remove the last matching monitor on the current page.
-  if (page > pages) setPage(pages)
   return (
     <LayerCard className="monitor-panel">
       <LayerCard.Secondary className="panel-head wrap-items">

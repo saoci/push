@@ -177,8 +177,11 @@ test("从详情返回保留分页，实时刷新更新当前页并在末页消�
   monitors[20].state.status = "down"
   await refresh()
   expect(container.querySelector(".monitor-result")?.textContent).toBe("故障")
-  monitors.pop()
+  const last = monitors.pop()!
   await refresh()
   expect(container.querySelectorAll(".monitor-row")).toHaveLength(20)
   expect(container.querySelector('[aria-label="监控分页"]')).toBeNull()
+  monitors.push(last)
+  await refresh()
+  expect(container.querySelector(".pagination")?.textContent).toContain("第 1 / 2 页")
 })
