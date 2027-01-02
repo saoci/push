@@ -15,13 +15,27 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 pub fn routes() -> Router<Shared> {
+    // Up to 50,000 selected zone keys plus the account configuration.
+    let account_limit = DefaultBodyLimit::max(2 * 1024 * 1024);
     Router::new()
         .route("/dns", get(index))
-        .route("/dns/accounts", post(create))
+        .route("/dns/accounts", post(create).layer(account_limit))
         .route("/dns/accounts/verify", post(verify))
-        .route("/dns/accounts/{id}", put(update).delete(remove))
+        .route(
+            "/dns/accounts/{id}",
+            put(update).layer(account_limit).delete(remove),
+        )
         .route("/dns/accounts/{id}/sync", post(sync))
         .route("/dns/zones/{id}", put(group))
+        .route(
+            "/dns/zones/expiry-notify",
+            put(batch_expiry_notify).layer(account_limit),
+        )
+        .route(
+            "/dns/zones/registration",
+            post(batch_registration).layer(account_limit),
+        )
+        .route("/dns/zones/{id}/registration", post(registration))
         .route("/dns/zones/{id}/records", get(records))
         .route(
             "/dns/zones/{id}/changes",
@@ -59,7 +73,7 @@ async fn verify(
     State(app): State<Shared>,
     Body(input): Body<accounts::Verify>,
 ) -> Result<Json<Value>> {
-    Ok(Json(json!({"count": accounts::verify(&app, input).await?})))
+    Ok(Json(accounts::verify(&app, input).await?))
 }
 
 async fn create(
@@ -106,6 +120,44 @@ async fn group(
 ) -> Result<StatusCode> {
     accounts::group(&app, id, input).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn registration(State(app): State<Shared>, Path(id): Path<i64>) -> Result<Json<db::ZoneRow>> {
+    Ok(Json(dns::registration::refresh(&app, id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchExpiry {
+    enabled: bool,
+    zones: Vec<db::expiry::Target>,
+}
+
+async fn batch_expiry_notify(
+    State(app): State<Shared>,
+    Body(input): Body<BatchExpiry>,
+) -> Result<Json<Value>> {
+    let updated = app
+        .db
+        .run(async |tx| db::expiry::set_notify(tx, &input.zones, input.enabled).await)
+        .await?;
+    Ok(Json(
+        json!({"updated":updated, "skipped":input.zones.len() as u64 - updated}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchRegistration {
+    ids: Vec<i64>,
+}
+
+async fn batch_registration(
+    State(app): State<Shared>,
+    Body(input): Body<BatchRegistration>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let queued = dns::registration::queue(&app, &input.ids).await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({"queued": queued}))))
 }
 
 async fn records(State(app): State<Shared>, Path(id): Path<i64>) -> Result<Json<dns::RecordPage>> {

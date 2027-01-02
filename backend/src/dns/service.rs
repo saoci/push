@@ -51,6 +51,8 @@ pub(super) async fn remote<T>(op: impl Future<Output = DnsResult<T>>) -> DnsResu
 }
 
 pub struct Service {
+    pub(crate) registry_lookup: registration::Lookup,
+    pub(super) registry_wake: Arc<tokio::sync::Notify>,
     key_path: PathBuf,
     pub(super) local: bool,
     locks: Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>,
@@ -65,6 +67,8 @@ pub(super) struct Guard {
 impl Service {
     pub fn new(dir: &Path, local: bool) -> Self {
         Self {
+            registry_lookup: registration::dates,
+            registry_wake: Arc::new(tokio::sync::Notify::new()),
             key_path: dir.join("dns.key"),
             local,
             locks: Mutex::default(),

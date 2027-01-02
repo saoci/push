@@ -102,7 +102,10 @@ export function DnsRecordForm({ zone, edit, close, done, blocked, reload }: Prop
     lines.push({ label: record.line || "默认", value: "id:" + record.line })
   }
   useEffect(() => {
-    if (details) summary.current?.focus()
+    if (details) {
+      summary.current?.focus({ preventScroll: true })
+      summary.current?.scrollIntoView?.({ block: "start" })
+    }
   }, [details])
 
   function review() {
@@ -177,13 +180,17 @@ export function DnsRecordForm({ zone, edit, close, done, blocked, reload }: Prop
       <Dialog.Content size="lg" closeLabel="关闭">
         <Dialog.Title>{details ? "确认" + title : title}</Dialog.Title>
         <Dialog.Body>
-          <div className="fields">
-            <div>
+          <div
+            className={details ? "fields dns-review" : "fields"}
+            tabIndex={details ? -1 : undefined}
+            ref={summary}
+          >
+            <div className="dns-record-zone">
               <strong>{zone.display}</strong>
               <p className="muted">{provider.name} · {zone.account.name}</p>
             </div>
             {details ? (
-              <div className="fields dns-review" tabIndex={-1} ref={summary}>
+              <div className="fields">
                 <p>{scopeText[provider.scope]} · 共 {details.length} 条变更</p>
                 {provider.key === "spaceship" && (updating || mode === "replace") && (
                   <p className="muted">修改记录值时先添加新记录，再删除旧记录。若中途失败，两条记录可能同时保留。</p>
@@ -200,7 +207,7 @@ export function DnsRecordForm({ zone, edit, close, done, blocked, reload }: Prop
                 <RecordDiff details={details} lines={snapshot.lines} />
               </div>
             ) : (
-              <form id="dns-record" className="fields" onSubmit={(e) => {
+              <form id="dns-record" className="fields dns-form" onSubmit={(e) => {
                 e.preventDefault()
                 review()
               }}>
@@ -212,12 +219,12 @@ export function DnsRecordForm({ zone, edit, close, done, blocked, reload }: Prop
                   />
                 ) : (
                   <>
-                    <div className="form-pair">
+                    <div className="dns-form-row">
                       <Input
                         name="name" label="主机记录" required autoComplete="off"
                         disabled={west || (updating && provider.key === "aliyunesa")}
                         value={record.name} onChange={(e) => setRecord({ ...record, name: e.target.value })}
-                        description="根域名填 @，子域名只填前缀。"
+                        description="根域名填 @，子域名填前缀"
                       />
                       <Select<string>
                         label="记录类型" aria-label="记录类型" value={record.type}
@@ -230,17 +237,10 @@ export function DnsRecordForm({ zone, edit, close, done, blocked, reload }: Prop
                       />
                     </div>
                     <Textarea
-                      name="value" label="记录值" required rows={2}
+                      name="value" label="记录值" required rows={["A", "AAAA"].includes(record.type) ? 1 : 2}
                       value={value} onChange={(e) => setValue(e.target.value)}
                       description={hint(record.type)} spellCheck={false} maxLength={8192}
                     />
-                    {!!lines.length && (
-                      <Select<string>
-                        label="线路" aria-label="线路" items={lines} value={"id:" + record.line}
-                        disabled={west || (updating && provider.key === "baidu")}
-                        onValueChange={(v) => v && setRecord({ ...record, line: v.slice(3) })}
-                      />
-                    )}
                     {canProxy && (
                       <Switch
                         label="开启代理" checked={proxied} onCheckedChange={(v) => setRecord({ ...record, proxied: v })}
@@ -249,7 +249,14 @@ export function DnsRecordForm({ zone, edit, close, done, blocked, reload }: Prop
                     {provider.auto_ttl && (
                       <Switch label="自动 TTL" checked={useAuto} disabled={autoOnly || !!fixedTtl} onCheckedChange={setAuto} />
                     )}
-                    <div className="form-pair">
+                    <div className="dns-form-row">
+                      {!!lines.length && (
+                        <Select<string>
+                          label="线路" aria-label="线路" items={lines} value={"id:" + record.line}
+                          disabled={west || (updating && provider.key === "baidu")}
+                          onValueChange={(v) => v && setRecord({ ...record, line: v.slice(3) })}
+                        />
+                      )}
                       {!useAuto && (
                         <Input
                           name="ttl" label="TTL（秒）" type="number" required min={minimum} step={1}

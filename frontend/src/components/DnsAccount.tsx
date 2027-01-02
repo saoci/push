@@ -2,7 +2,8 @@ import { useState } from "react"
 import { Button, Input, LayerDialog as Dialog, Select, Switch } from "@cloudflare/kumo"
 import { api, reason, type Channel } from "../api"
 import { channelReady, type DnsAccount, type DnsIndex, type DnsZone } from "../dns"
-import { Alert, notify } from "./Common"
+import { DnsZoneChecklist, type ZoneChoice } from "./DnsZoneChecklist"
+import { Alert, notify, timestamp } from "./Common"
 import { SecretField } from "./Secrets"
 
 interface DialogProps {
@@ -26,6 +27,11 @@ export function DnsAccountForm({ account, index, channels, close, saved }: Accou
   const [busy, setBusy] = useState<"verify" | "save">()
   const [error, setError] = useState("")
   const [count, setCount] = useState<number>()
+  const [selective, setSelective] = useState(!!account?.selection)
+  const [choices, setChoices] = useState<ZoneChoice[]>()
+  const [picked, pick] = useState(() => new Set(account?.selection))
+  const [credentialsChanged, markChanged] = useState(false)
+  const needsList = selective && (!account?.selection || credentialsChanged)
   const spec = index.providers.find((p) => p.key === provider)
   const primary = channels.find((c) => c.is_default)
   const selected = channel === "default" ? primary : channels.find((c) => String(c.id) === channel)
@@ -35,6 +41,8 @@ export function DnsAccountForm({ account, index, channels, close, saved }: Accou
   function reset() {
     setError("")
     setCount(undefined)
+    setChoices(undefined)
+    markChanged(true)
   }
 
   function update(key: string, value: string) {
@@ -44,7 +52,10 @@ export function DnsAccountForm({ account, index, channels, close, saved }: Accou
 
   async function submit(form: HTMLFormElement, verify: boolean) {
     if (busy || !spec) return
-    reset()
+    setError("")
+    if (!verify && selective && (needsList && !choices || choices && !picked.size)) {
+      return setError("请获取列表并至少选择一个域名")
+    }
     const data = new FormData(form)
     const name = String(data.get("name") ?? "").trim()
     if (!verify && !name) return setError("请填写账号名称")
@@ -68,11 +79,15 @@ export function DnsAccountForm({ account, index, channels, close, saved }: Accou
     setBusy(verify ? "verify" : "save")
     try {
       if (verify) {
-        const result = await api<{ count: number }>("dns/accounts/verify", "POST", { ...credentials, id: account?.id })
+        const result = await api<{ count: number; zones: ZoneChoice[] }>("dns/accounts/verify", "POST", { ...credentials, id: account?.id })
         setCount(result.count)
+        setChoices(result.zones)
+        const previous = choices ? picked : account?.selection ? new Set(account.selection) : undefined
+        pick(new Set(result.zones?.filter((z) => previous ? previous.has(z.key) : !!account).map((z) => z.key)))
       } else {
         await api(account ? "dns/accounts/" + account.id : "dns/accounts", account ? "PUT" : "POST", {
           ...credentials, name, notify: send, watch,
+          import: selective ? (choices ? { only: [...picked] } : undefined) : account?.selection ? "all" : undefined,
           channel_id: channel === "default" ? null : Number(channel),
         })
         notify(account ? "账号已保存" : "账号已添加", index.accounts.length
@@ -95,13 +110,13 @@ export function DnsAccountForm({ account, index, channels, close, saved }: Accou
           <form
             id="dns-account"
             autoComplete="off"
-            className="fields"
+            className="fields dns-form"
             onSubmit={(e) => {
               e.preventDefault()
               void submit(e.currentTarget, false)
             }}
           >
-            <div className="form-pair">
+            <div className="dns-form-row">
               <Select<string>
                 label="服务商" aria-label="服务商" value={provider}
                 disabled={!!account || !!busy}
@@ -165,17 +180,33 @@ export function DnsAccountForm({ account, index, channels, close, saved }: Accou
                     />
                   )
                 })}
-                <div className="inline-item wrap-items">
+                <div className="dns-import-scope">
+                  <Select<string>
+                    label="导入范围" aria-label="导入范围" value={selective ? "only" : "all"}
+                    items={{ all: "全部域名", only: "仅选定域名" }} disabled={!!busy}
+                    onValueChange={(v) => { setSelective(v === "only"); setError("") }}
+                  />
                   <Button
                     type="button" disabled={!!busy} loading={busy === "verify"}
                     onClick={(e) => e.currentTarget.form && void submit(e.currentTarget.form, true)}
                   >
-                    验证连接
+                    {selective ? "获取域名" : "验证连接"}
                   </Button>
-                  {count !== undefined
-                    ? <span role="status">验证成功，可访问 {count} 个域名</span>
-                    : <span className="muted">保存时会验证凭据并同步域名。</span>}
                 </div>
+                {selective ? (
+                  <>
+                    <p className="muted">
+                      {account?.selection && !choices && !credentialsChanged
+                        ? "已选 " + account.selection.length + " 个域名，获取域名后可调整。"
+                        : "后续同步只导入勾选的域名。"}
+                      {account && "取消勾选会移除本地信息和快照，不影响服务商。"}
+                    </p>
+                    {choices && <DnsZoneChecklist searchLabel="搜索可导入的域名" choices={choices} selected={picked} change={pick} disabled={!!busy} />}
+                  </>
+                ) : count !== undefined
+                  ? <span role="status">验证成功，可访问 {count} 个域名</span>
+                  : <p className="muted">保存时验证凭据，后续同步自动导入新域名。</p>}
+                <p className="muted">新导入的域名会自动向公开注册局查询注册和到期时间。</p>
               </div>
             )}
             <Switch label="变更后推送通知" checked={send} onCheckedChange={setSend} disabled={!!busy} />
@@ -247,18 +278,56 @@ interface GroupProps extends DialogProps {
   zone: DnsZone & { display?: string }
   account: string
   groups: string[]
+  notifications?: boolean
+  refreshed?: () => void
 }
 
-export function ZoneGroup({ zone, account, groups, close, saved }: GroupProps) {
+export function ZoneGroup({ zone, account, groups, close, saved, notifications, refreshed }: GroupProps) {
+  const [queried, setDates] = useState<DnsZone>()
+  const dates = queried ?? zone
+  const [remind, setRemind] = useState(!!zone.expiry_notify)
+  const [manual, setManual] = useState(false)
+  const [checking, setChecking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
-  async function submit(form: HTMLFormElement) {
-    if (busy) return
-    setBusy(true)
+
+  async function lookup() {
+    setChecking(true)
+    setError("")
     try {
-      const group = String(new FormData(form).get("group") ?? "").trim()
-      await api("dns/zones/" + zone.id, "PUT", { revision: zone.revision, group })
-      notify("已保存分组")
+      const result = await api<DnsZone>("dns/zones/" + zone.id + "/registration", "POST")
+      setDates(result)
+      setManual(false)
+      refreshed?.()
+    } catch (e) {
+      setError(reason(e))
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  async function submit(form: HTMLFormElement) {
+    if (busy || checking) return
+    try {
+      const data = new FormData(form)
+      const group = String(data.get("group") ?? "").trim()
+      const remark = String(data.get("remark") ?? "").trim()
+      const seconds = (key: string) => new Date(String(data.get(key))).getTime() / 1000
+      const manualDates = manual ? {
+        registered_at: data.get("registered") ? seconds("registered") : null,
+        expires_at: seconds("expires"),
+      } : undefined
+      if (manualDates && (!Number.isInteger(manualDates.expires_at) ||
+        (manualDates.registered_at != null && manualDates.registered_at >= manualDates.expires_at))) {
+        return setError("请确认到期时间有效，且晚于注册时间")
+      }
+      setBusy(true)
+      await api("dns/zones/" + zone.id, "PUT", {
+        revision: zone.revision, group, dates: manualDates,
+        remark: remark === (zone.remark ?? "") ? undefined : remark,
+        expiry_notify: remind === !!zone.expiry_notify ? undefined : remind,
+      })
+      notify("已保存域名设置")
       saved()
     } catch (e) {
       setError(reason(e))
@@ -268,23 +337,63 @@ export function ZoneGroup({ zone, account, groups, close, saved }: GroupProps) {
   return (
     <Dialog.Root open onOpenChange={(v) => !v && close()} dismissDisabled={busy}>
       <Dialog.Content size="sm" closeLabel="关闭">
-        <Dialog.Title>设置分组</Dialog.Title>
+        <Dialog.Title>域名设置</Dialog.Title>
         <Dialog.Body>
-          <form id="dns-group" className="fields" onSubmit={(e) => {
+          <form id="dns-group" className="fields dns-form" onSubmit={(e) => {
             e.preventDefault()
             void submit(e.currentTarget)
           }}>
-            <p>{zone.display ?? zone.name} · {account}</p>
+            <p><strong>{zone.display ?? zone.name}</strong> · {account}</p>
             <Input
               label="分组名称" name="group" defaultValue={zone.group} list="dns-groups"
               maxLength={60} description="选择已有分组或输入新名称，留空移出分组。"
             />
             <datalist id="dns-groups">{groups.map((g) => <option value={g} key={g} />)}</datalist>
+            <Input label="备注" name="remark" defaultValue={zone.remark} maxLength={200} placeholder="例如，官网与邮件（仅本地保存）" />
+            <div className="dns-registration">
+              <div className="inline-item between">
+                <strong>注册信息</strong>
+                <button className="text-action" type="button" onClick={lookup} disabled={checking || busy || manual || dates.rdap_pending}>
+                  {checking || dates.rdap_pending ? "查询中…" : dates.checked_at ? "刷新时间" : "查询时间"}
+                </button>
+              </div>
+              {!manual && !error && dates.rdap_error && <Alert text={dates.rdap_error} />}
+              {manual ? (
+                <>
+                  <Input type="datetime-local" name="registered" step={1} label="注册时间（可选）"
+                    defaultValue={dates.registered_at ? timestamp(dates.registered_at).replace(" ", "T") : ""} />
+                  <Input type="datetime-local" name="expires" step={1} label="到期时间" required
+                    defaultValue={dates.expires_at ? timestamp(dates.expires_at).replace(" ", "T") : ""} />
+                </>
+              ) : (
+                <>
+                  <p>注册时间 <span>{dates.registered_at ? timestamp(dates.registered_at) : "—"}</span></p>
+                  <p>到期时间 <span>{dates.expires_at ? timestamp(dates.expires_at) : "—"}</span></p>
+                </>
+              )}
+              <div className="inline-item between wrap-items">
+                <small className="muted">{manual || dates.manual_dates
+                  ? "手动填写后暂停自动刷新，查询到到期时间后恢复。"
+                  : dates.checked_at ? "上次查询 " + timestamp(dates.checked_at) : "查询将向公开注册局发送域名。"}</small>
+                <button className="text-action" type="button" disabled={busy || checking}
+                  onClick={() => { setManual(!manual); setError(""); if (manual && !dates.expires_at) setRemind(false) }}>
+                  {manual ? "取消填写" : "手动填写"}
+                </button>
+              </div>
+            </div>
+            <Switch
+              label="到期提醒" checked={remind} onCheckedChange={setRemind}
+              disabled={busy || checking || (!remind && (!notifications || (!manual && !dates.expires_at)))}
+            />
+            <p className="muted">{!notifications
+              ? "请先开启服务商账号的变更通知，到期提醒将使用同一通道。"
+              : !manual && !dates.expires_at ? "查询或填写到期时间后即可开启提醒。"
+              : "到期前 30、7、1 天通过账号通知通道提醒。"}</p>
             <Alert text={error} />
           </form>
         </Dialog.Body>
         <Dialog.Actions dismissLabel="取消">
-          <Dialog.Action type="submit" form="dns-group" loading={busy}>保存分组</Dialog.Action>
+          <Dialog.Action type="submit" form="dns-group" loading={busy} disabled={checking}>保存设置</Dialog.Action>
         </Dialog.Actions>
       </Dialog.Content>
     </Dialog.Root>

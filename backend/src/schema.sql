@@ -288,6 +288,8 @@ CREATE TABLE IF NOT EXISTS dns_accounts (
     synced_at BIGINT,
     error TEXT NOT NULL DEFAULT ''
 );
+-- NULL keeps the original sync-all policy, including newly visible zones.
+ALTER TABLE dns_accounts ADD COLUMN IF NOT EXISTS selection TEXT[];
 CREATE INDEX IF NOT EXISTS dns_channel ON dns_accounts(channel_id) WHERE channel_id IS NOT NULL;
 
 -- Separate hosted zones may have identical names, even in one account.
@@ -304,6 +306,19 @@ CREATE TABLE IF NOT EXISTS dns_zones (
     revision BIGINT NOT NULL DEFAULT 1,
     UNIQUE(account_id,remote_id)
 );
+ALTER TABLE dns_zones
+    ADD COLUMN IF NOT EXISTS remark TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS manual_dates BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS registered_at BIGINT,
+    ADD COLUMN IF NOT EXISTS expires_at BIGINT,
+    ADD COLUMN IF NOT EXISTS checked_at BIGINT,
+    ADD COLUMN IF NOT EXISTS expiry_notify BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS expiry_stage INTEGER,
+    ADD COLUMN IF NOT EXISTS rdap_pending BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS rdap_error TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS rdap_next BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS dns_registration_queue ON dns_zones(id) WHERE rdap_pending;
+CREATE INDEX IF NOT EXISTS dns_expiry_check ON dns_zones(rdap_next,id) WHERE expiry_notify;
 CREATE INDEX IF NOT EXISTS dns_watch ON dns_zones(next_at,id);
 CREATE TABLE IF NOT EXISTS dns_records (
     zone_id BIGINT PRIMARY KEY REFERENCES dns_zones(id) ON DELETE CASCADE,
@@ -318,7 +333,7 @@ CREATE TABLE IF NOT EXISTS dns_changes (
     account TEXT NOT NULL,
     provider TEXT NOT NULL,
     zone TEXT NOT NULL,
-    action TEXT NOT NULL CHECK(action IN ('create','update','delete','batch','external','sync','verify','account')),
+    action TEXT NOT NULL CHECK(action IN ('create','update','delete','batch','external','sync','verify','account','zone','expiry')),
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','success','failed','partial','unknown')),
     at BIGINT NOT NULL DEFAULT floor(extract(epoch FROM now()))::bigint,
     total BIGINT NOT NULL CHECK(total>=0),
@@ -327,6 +342,16 @@ CREATE TABLE IF NOT EXISTS dns_changes (
     record_names TEXT NOT NULL,
     error TEXT NOT NULL DEFAULT ''
 );
+ALTER TABLE dns_changes ADD COLUMN IF NOT EXISTS expires_at BIGINT;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='dns_changes'::regclass
+        AND conname='dns_changes_action_check' AND strpos(pg_get_constraintdef(oid),'''zone''')=0) THEN
+        ALTER TABLE dns_changes DROP CONSTRAINT dns_changes_action_check;
+        ALTER TABLE dns_changes ADD CONSTRAINT dns_changes_action_check
+            CHECK(action IN ('create','update','delete','batch','external','sync','verify','account','zone','expiry'));
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS dns_account_history ON dns_changes(account_id,id);
 CREATE INDEX IF NOT EXISTS dns_change_status ON dns_changes(status,id);
 

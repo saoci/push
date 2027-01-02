@@ -3,6 +3,7 @@
 pub mod accounts;
 mod providers;
 pub mod records;
+pub mod registration;
 mod service;
 mod transport;
 mod types;

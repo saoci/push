@@ -218,13 +218,16 @@ curl --fail-with-body -X POST "$base/api/message/$UUID/retry" \
 
 | 请求 | 行为 |
 | --- | --- |
-| `GET /api/dns` | 返回 `providers`、`accounts`、`zones` 和 `allow_local`。账号的 `config` 仅含非密钥字段。每个域名有独立的本地 `id`、`account_id`、`name`、`group`、`count`、`synced_at`、`revision`。未知数量或时间为 `null` |
-| `POST /api/dns/accounts/verify` | 提交 `provider` 和 `config`。验证已有账号可同时提供 `id` 和 `revision`，返回 `{"count":8}`。只核对域名列表访问权限，不执行写入测试 |
+| `GET /api/dns` | 返回 `providers`、`accounts`、`zones` 和 `allow_local`。账号的 `config` 仅含非密钥字段，`selection` 为已选域名键数组，`null` 表示全量。每个域名包含 `id`、`account_id`、`name`、`group`、`remark`、`registered_at`、`expires_at`、`checked_at`、`manual_dates`、`expiry_notify`、`count`、`synced_at`、`revision`。未知数量或时间为 `null` |
+| `POST /api/dns/accounts/verify` | 提交 `provider` 和 `config`。验证已有账号可同时提供 `id` 和 `revision`。返回 `count` 和 `zones`，每项含 `key`、`name`、`count`。只核对域名列表访问权限，不执行写入测试 |
 | `POST /api/dns/accounts` | 验证凭据并同步域名，201 返回账号。名称唯一，最长 80 个字符 |
 | `PUT /api/dns/accounts/{id}` | 提交完整配置和原 `revision`，返回新版账号。不可修改服务商。留空的密钥沿用原值，改动 `endpoint` 需重填密钥 |
 | `DELETE /api/dns/accounts/{id}` | 提交 `{"revision":1}`，204 移除本地账号、域名和快照，保留变更记录，服务商数据不变 |
-| `POST /api/dns/accounts/{id}/sync` | 同步该账号的域名清单，返回 `count`。已消失的域名从本地移除 |
-| `PUT /api/dns/zones/{id}` | 提交 `{"revision":1,"group":"生产"}`，204 保存本地分组，最多 60 个字符。空字符串移出分组 |
+| `POST /api/dns/accounts/{id}/sync` | 按保存的导入范围同步，返回实际导入的 `count`。已消失的域名从本地移除 |
+| `PUT /api/dns/zones/{id}` | 提交 `{"revision":1,"group":"生产"}`，204 保存本地设置。分组最多 60 个字符，空字符串移出分组。可同时提交下述可选字段 |
+| `POST /api/dns/zones/{id}/registration` | 无需请求体。向公开注册局查询并保存时间，返回更新后的域名。查询失败保留已有日期 |
+| `POST /api/dns/zones/registration` | 提交 `{"ids":[1,2,3]}`，HTTP 202 返回 `{"queued":3}`。每次提交 1 至 50,000 个本地域名 ID，最多 2 MiB。重复、已排队、手动填写日期或不存在的域名不计入新增任务 |
+| `PUT /api/dns/zones/expiry-notify` | 批量设置到期提醒，提交 `{"enabled":true,"zones":[{"id":1,"revision":2,"account_revision":3}]}`。每次 1 至 10,000 个不同的本地域名 ID，最多 2 MiB。返回 `{"updated":1,"skipped":0}`。跳过不存在、域名或账号版本变化、状态相同的域名。开启时还会跳过无到期时间或账号未开启通知的域名，关闭时可处理已暂停的提醒。仅对实际修改的域名记录本地变更，不写入服务商 |
 | `GET /api/dns/zones/{id}/records` | 返回 `account_id`、`account_revision`、`zone_name`、`capabilities`、`records`、`lines`、`min_ttl`、`version`、`synced_at`、`stale` 和 `error`。远端不可用且存在快照时，`stale=true` 且 `version` 为空，仅供查看 |
 | `POST /api/dns/zones/{id}/changes` | 提交刚读取的 `version` 和同一域名的 1 至 50 项 `changes`，整个 JSON 最多 256 KiB |
 | `GET /api/dns/changes` | 返回 `total` 和 `items`。支持 `page`、`limit`（默认 20，最多 100）、`account_id`、`status` 和 `q`（域名、账号名和主机记录） |
@@ -242,7 +245,17 @@ curl --fail-with-body -X POST "$base/api/message/$UUID/retry" \
 }
 ```
 
+新增或更新账号时，顶层 `"import":"all"` 表示同步全部可见域名，`"import":{"only":["KEY_FROM_VERIFY"]}` 表示仅导入所选域名。键取自同一账号验证结果，按托管区域区分同名域名。列表必须非空、无重复，且保存时仍可访问。省略 `import` 时，新账号默认全量，已有账号保留原范围。新增和更新账号的请求体上限为 2 MiB。
+
 验证或更新已有账号时，在请求顶层传 `"clear_secrets":["session_token"]` 可显式移除 AWS 临时令牌。仅可移除可选的密钥字段。不要同时在 `config` 中提交同名字段。验证请求不会更改已保存的凭据。
+
+保存账号或同步时新导入的域名会自动排队查询注册和到期时间，不等待注册局响应。通过 `GET /api/dns` 返回的域名字段 `rdap_pending` 判断是否仍在排队或查询，`rdap_error` 为最近一次后台批量或导入查询的错误信息，空字符串表示无错误。查询失败保留已有日期。自动查询与批量查询均不改变提醒开关。
+
+更新域名设置时，`revision` 和 `group` 必填。可选字段省略时保留原值。
+
+- `remark` 为本地备注，最多 200 个字符，空字符串清除。
+- `dates` 例如 `{"registered_at":1577836800,"expires_at":1893456000}`。手动填写时必须指定到期时间，注册时间可留空或为 `null`，如填写须早于到期时间。`manual_dates=true` 时暂停自动查询，主动查询到到期时间后恢复。`checked_at` 表示上次成功查询或手动登记的时间。
+- `expiry_notify` 按域名开启或关闭，默认关闭。开启前需要账号 `notify=true`，并已有到期时间或随本次请求填写。提醒使用账号通道，[触发时间和续期规则](dns.md#注册时间和到期提醒)见使用说明。
 
 打开记录页时，请核对 `account_id`、`account_revision` 和 `zone_name` 与所选账号、域名一致。不一致时重新读取账号与域名列表。操作以本次返回的 `capabilities` 为准，`types` 为空表示整个区域只读。`scope` 的值为 `record`、`rrset` 或 `zone`，分别表示单条、记录集和整域写入。
 
@@ -262,7 +275,7 @@ curl --fail-with-body -X POST "$base/api/message/$UUID/retry" \
 | 字段 | 含义 |
 | --- | --- |
 | `status` | `pending` 处理中（仅历史查询）、`success` 已确认、`failed` 明确失败、`partial` 部分已确认、`unknown` 无法确认 |
-| `action` | `create`、`update`、`delete`、`batch`、`external`（检查到变化）、`verify`、`sync`、`account` |
+| `action` | `create`、`update`、`delete`、`batch`、`external`（检查到变化）、`verify`、`sync`、`account`、`zone`（域名设置）、`expiry`（到期提醒，含 `expires_at`） |
 | `details` | 记录的 `before` 和 `after`，不存在的一侧为 `null`。只保存脱敏摘要，最多 50 项。对照 `completed` 判断哪些计划已确认 |
 | `notification` | `off`、`pending`、`queued`、`sending`、`success`、`failed`、`unknown`。另有 `notify_error` 和可查询时的消息批次 `batch` |
 

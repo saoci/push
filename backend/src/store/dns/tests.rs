@@ -18,6 +18,7 @@ fn binding(id: i64) -> Account {
         notify: true,
         channel_id: None,
         watch: true,
+        selection: None,
         revision: 0,
         synced_at: None,
         error: String::new(),
@@ -67,9 +68,9 @@ async fn snapshots_are_scoped_to_account_and_remote_id_and_expire_on_rebinding()
         assert_eq!(due(tx, 1).await?, vec![id]);
         assert_eq!(due(tx, 5).await?, vec![sibling]);
         assert!(due(tx, 5).await?.is_empty());
-        group(tx, id, 1, "生产").await?;
+        group(tx, id, 1, "生产", Some("官网"), None).await?;
         assert_eq!(
-            group(tx, id, 1, "过期").await.unwrap_err().0,
+            group(tx, id, 1, "过期", None, None).await.unwrap_err().0,
             StatusCode::CONFLICT
         );
         let at = now();
@@ -570,4 +571,100 @@ async fn verification_records_and_transport_data_stay_out_of_history_and_notific
     assert!(!job.message.content.contains("secret-"));
     assert!(job.message.content.contains("150 条未展示"));
     assert!(job.message.content.chars().count() <= 12000);
+}
+
+#[tokio::test]
+async fn expiry_notices_use_the_account_route_once_per_stage_and_reset_on_renewal() {
+    let db = Db::test().await;
+    let account = add_account(&db, Some(1)).await;
+    let first = db
+        .run(async |tx| {
+            let z = zone(tx, 1).await?;
+            let at = now();
+            let day = 86_400;
+            let end = at + 31 * day;
+            let count = async || -> Result<i64> {
+                Ok(tx
+                    .query_one(
+                        "SELECT count(*) FROM dns_notifications WHERE channel_id=1",
+                        &[],
+                    )
+                    .await?
+                    .try_get(0)?)
+            };
+            expiry::save_dates(tx, &z, Some(at - day), Some(end), false).await?;
+            expiry::enqueue(tx, end - day).await?;
+            assert_eq!(count().await?, 0);
+            group(tx, 1, z.revision, "", None, Some(true)).await?;
+            let z = zone(tx, 1).await?;
+            assert!(expiry::due(tx).await?.is_empty());
+            expiry::enqueue(tx, at).await?;
+            assert_eq!(count().await?, 0);
+            for (days, expected) in [(30, 1), (7, 2), (1, 3), (0, 3)] {
+                for _ in 0..2 {
+                    expiry::save_dates(tx, &z, None, Some(end), false).await?;
+                    expiry::enqueue(tx, end - days * day).await?;
+                    assert_eq!(count().await?, expected);
+                }
+            }
+            let renewed = end + 365 * day;
+            expiry::save_dates(tx, &z, None, Some(renewed), false).await?;
+            expiry::enqueue(tx, renewed - 3 * day).await?;
+            assert_eq!(count().await?, 4);
+            assert_eq!(zone(tx, 1).await?.registered_at, Some(at - day));
+            sync(tx, &account, &[Zone::new("zone-id", "another.org")]).await?;
+            let changed = zone(tx, 1).await?;
+            assert!(!changed.expiry_notify);
+            assert!(changed.expires_at.is_none());
+            Ok(tx
+                .query_one("SELECT min(change_id) FROM dns_notifications", &[])
+                .await?
+                .try_get(0)?)
+        })
+        .await
+        .unwrap();
+    admit(&db, first).await;
+    db.read(async |tx| {
+        let m = tx
+            .query_one("SELECT title,content FROM messages WHERE channel_id=1", &[])
+            .await?;
+        assert!(m.get::<_, String>(0).contains("example.com"));
+        assert!(m.get::<_, String>(1).contains("到期时间"));
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn import_queue_is_idempotent_and_preserves_manual_dates() {
+    let db = Db::test().await;
+    let account = add_account(&db, None).await;
+    db.run(async |tx| {
+        let queued = expiry::pending(tx).await?;
+        assert_eq!(queued.len(), 1);
+        let zone_row = &queued[0];
+        assert_eq!(expiry::queue(tx, &[zone_row.id]).await?, 0);
+        expiry::save_dates(tx, zone_row, None, Some(1893456000), true).await?;
+        group(tx, zone_row.id, zone_row.revision, "", None, None).await?;
+        expiry::failed(tx, zone_row, "late").await?;
+        assert!(
+            expiry::save_dates(tx, zone_row, None, Some(1900000000), false)
+                .await
+                .is_err()
+        );
+        assert_eq!(expiry::queue(tx, &[zone_row.id]).await?, 0);
+        sync(tx, &account, &[Zone::new("zone-id", "example.com")]).await?;
+        assert!(expiry::pending(tx).await?.is_empty());
+        let saved = zone(tx, zone_row.id).await?;
+        assert_eq!(saved.expires_at, Some(1893456000));
+        assert!(saved.rdap_error.is_empty());
+        sync(tx, &account, &[Zone::new("zone-id", "changed.example")]).await?;
+        let changed = expiry::pending(tx).await?;
+        assert_eq!(changed[0].name, "changed.example");
+        assert!(!changed[0].manual_dates);
+        Ok(())
+    })
+    .await
+    .unwrap();
 }

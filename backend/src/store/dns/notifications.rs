@@ -71,6 +71,22 @@ fn record(row: &Record) -> String {
 }
 
 fn input(event: &Event) -> Input {
+    if let Some(expiry) = event.expires_at {
+        let zone = field(&event.zone);
+        let days = (expiry - event.at + 86_399) / 86_400;
+        let time = chrono::DateTime::from_timestamp(expiry, 0)
+            .map(|v| v.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_default();
+        return Input {
+            title: format!("域名即将到期 · {zone}").chars().take(200).collect(),
+            content: format!(
+                "域名 {zone} 将在 {days} 天内到期，请及时核对并续费。\n到期时间：{time}\n账号：{}（{}）",
+                field(&event.account),
+                field(&event.provider)
+            ),
+            ..Input::default()
+        };
+    }
     let action = match event.action.as_str() {
         "create" => "新增解析",
         "update" => "修改解析",

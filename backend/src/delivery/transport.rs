@@ -29,10 +29,28 @@ pub async fn client(url: &Url, local: bool) -> Delivery<Client> {
 }
 
 pub(crate) async fn checked_client(url: &Url, local: bool, private_only: bool) -> Delivery<Client> {
-    let builder = Client::builder()
+    pinned_client(url, local, private_only, http_builder()).await
+}
+
+fn http_builder() -> reqwest::ClientBuilder {
+    Client::builder()
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(12));
-    pinned_client(url, local, private_only, builder).await
+        .timeout(Duration::from_secs(12))
+}
+
+// Alternate DNS answers must pass the same public-address policy as system DNS.
+pub(crate) fn public_https_get(url: &Url, answers: &[SocketAddr]) -> Delivery<RequestBuilder> {
+    let name = url.domain().ok_or("目标域名无效")?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || answers.is_empty()
+        || answers.iter().any(|a| !permitted(a.ip(), false))
+    {
+        return Err("目标地址不允许访问".into());
+    }
+    Ok(pin(http_builder(), name, answers)?.get(url.clone()))
 }
 
 pub async fn probe_client(
@@ -60,13 +78,17 @@ async fn pinned_client(
     if private_only && checked.iter().any(|socket| !private_address(socket.ip())) {
         return Err("明文请求携带凭证时仅允许本地地址".into());
     }
+    pin(builder, name, &checked)
+}
+
+fn pin(builder: reqwest::ClientBuilder, name: &str, checked: &[SocketAddr]) -> Delivery<Client> {
     // Use the exact answers we inspected. Do not consult ambient proxies,
     // follow a redirect or automatically replay the request.
     builder
         .redirect(redirect::Policy::none())
         .retry(reqwest::retry::never())
         .no_proxy()
-        .resolve_to_addrs(name, &checked)
+        .resolve_to_addrs(name, checked)
         .build()
         .map_err(|_| "无法创建连接".into())
 }

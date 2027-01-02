@@ -25,6 +25,17 @@ const HISTORY: &str = "/api/dns/changes";
 const ROOT: &str = "/api/v1/servers/localhost/zones";
 const DOMAIN: &str = "example.org.";
 
+pub(super) fn registry_dates(
+    name: &str,
+) -> futures_util::future::BoxFuture<'_, Result<(Option<i64>, Option<i64>)>> {
+    Box::pin(async move {
+        match name {
+            "dates.example" => Ok((Some(1577836800), Some(1893456000))),
+            _ => Err(invalid("注册局未公开注册或到期时间")),
+        }
+    })
+}
+
 #[derive(Default)]
 struct Remote {
     calls: usize,
@@ -172,6 +183,9 @@ async fn all_adapters_are_discoverable_by_the_administrator_only() {
         ("DELETE", ACCOUNT),
         ("PUT", ZONE),
         ("GET", RECORDS),
+        ("POST", "/api/dns/zones/1/registration"),
+        ("POST", "/api/dns/zones/registration"),
+        ("PUT", "/api/dns/zones/expiry-notify"),
         ("POST", CHANGE),
         ("GET", HISTORY),
     ] {
@@ -821,4 +835,252 @@ async fn checkpoint_write_error_stops_the_batch_and_releases_one_uncertain_notic
     );
     assert_eq!(site.list().await["total"], 1);
     assert_eq!(server.writes(), 1);
+}
+
+#[tokio::test]
+async fn selective_import_keeps_scope_and_local_remarks_across_sync() {
+    let site = Site::new(true).await;
+    let server = Server::new().await;
+    server
+        .remote
+        .lock()
+        .unwrap()
+        .zones
+        .push(json!({"name":DOMAIN,"id":"sibling."}));
+    let choices = site
+        .call(
+            "POST",
+            VERIFY,
+            json!({"provider":"powerdns","config":server.input()["config"]}),
+            200,
+        )
+        .await;
+    let zones = choices["zones"].as_array().unwrap();
+    assert_eq!(zones.len(), 2);
+    assert_ne!(zones[0]["key"], zones[1]["key"]);
+    assert!(!choices.to_string().contains("sibling."));
+    let mut input = server.input();
+    input["import"] = json!({"only":["missing"]});
+    site.call("POST", ACCOUNTS, input.clone(), 400).await;
+    input["import"] = json!({"only":[zones[0]["key"]]});
+    site.call("POST", ACCOUNTS, input.clone(), 201).await;
+    site.call(
+        "PUT",
+        ZONE,
+        json!({"revision":1,"group":"主站","remark":" 官网 "}),
+        204,
+    )
+    .await;
+    server
+        .remote
+        .lock()
+        .unwrap()
+        .zones
+        .push(json!({"name":"new.org.","id":"new.org."}));
+    assert_eq!(site.call("POST", SYNC, Value::Null, 200).await["count"], 1);
+    input["revision"] = json!(1);
+    input.as_object_mut().unwrap().remove("import");
+    site.call("PUT", ACCOUNT, input.clone(), 200).await;
+    let index = get(&site, "/api/dns").await;
+    assert_eq!(index["zones"].as_array().unwrap().len(), 1);
+    assert_eq!(index["zones"][0]["remark"], "官网");
+    input["revision"] = json!(2);
+    input["import"] = json!("all");
+    site.call("PUT", ACCOUNT, input, 200).await;
+    assert_eq!(
+        get(&site, "/api/dns").await["zones"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn local_expiry_dates_require_a_valid_range_and_use_the_configured_route() {
+    let site = Site::new(true).await;
+    let server = Server::new().await;
+    let mut input = server.input();
+    input["notify"] = json!(true);
+    site.call("POST", ACCOUNTS, input, 201).await;
+    let mut update = json!({"revision":1,"group":"服务","expiry_notify":true});
+    site.call("PUT", ZONE, update.clone(), 400).await;
+    let at = crate::store::now();
+    update["dates"] = json!({"registered_at":at,"expires_at":at-1});
+    site.call("PUT", ZONE, update.clone(), 400).await;
+    update["dates"] = json!({"registered_at":at-86400,"expires_at":at+43200});
+    site.call("PUT", ZONE, update.clone(), 204).await;
+    update["dates"]["expires_at"] = json!(at + 86400);
+    site.call("PUT", ZONE, update, 409).await;
+    let zone = &get(&site, "/api/dns").await["zones"][0];
+    assert_eq!(zone["expires_at"], at + 43200);
+    assert_eq!(zone["manual_dates"], true);
+    assert_eq!(zone["expiry_notify"], true);
+    site.db
+        .run(async |tx| {
+            assert!(crate::store::dns::expiry::due(tx).await?.is_empty());
+            crate::store::dns::expiry::enqueue(tx, at).await
+        })
+        .await
+        .unwrap();
+    let hist = get(&site, HISTORY).await;
+    assert_eq!(hist["items"][0]["action"], "expiry");
+    assert_eq!(hist["items"][0]["expires_at"], at + 43200);
+    assert_eq!(server.writes(), 0);
+}
+
+#[tokio::test]
+async fn large_import_selections_fit_create_and_update_requests() {
+    let site = Site::new(true).await;
+    let server = Server::new().await;
+    server.remote.lock().unwrap().zones = (0..2000)
+        .map(|i| {
+            let name = format!("{i}.example.org.");
+            json!({"id":name,"name":name})
+        })
+        .collect();
+    let mut input = server.input();
+    let available = site
+        .call(
+            "POST",
+            VERIFY,
+            json!({"provider":"powerdns","config":input["config"]}),
+            200,
+        )
+        .await;
+    let keys: Vec<_> = available["zones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|zone| &zone["key"])
+        .collect();
+    input["import"] = json!({"only":keys});
+    assert!(input.to_string().len() > 64 * 1024);
+    let created = site.call("POST", ACCOUNTS, input.clone(), 201).await;
+    input["revision"] = created["revision"].clone();
+    let updated = site.call("PUT", ACCOUNT, input, 200).await;
+    assert_eq!(updated["selection"].as_array().unwrap().len(), 2000);
+}
+
+#[tokio::test]
+async fn imports_and_selected_existing_zones_refresh_without_waiting_for_notifications() {
+    const BATCH: &str = "/api/dns/zones/registration";
+    async fn settled(site: &Site) -> Vec<Value> {
+        timeout(Duration::from_secs(8), async {
+            loop {
+                let data = get(site, "/api/dns").await;
+                let zones = data["zones"].as_array().unwrap();
+                if zones.iter().all(|z| z["rdap_pending"] == false) {
+                    return zones.clone();
+                }
+                sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let site = Site::new(true).await;
+    let server = Server::new().await;
+    site.call("POST", ACCOUNTS, server.input(), 201).await;
+    let original = settled(&site).await;
+    assert_eq!(original[0]["rdap_error"], "注册局未公开注册或到期时间");
+    let id = original[0]["id"].as_i64().unwrap();
+    site.db
+        .run(async |tx| {
+            let zone = crate::store::dns::zone(tx, id).await?;
+            crate::store::dns::expiry::save_dates(tx, &zone, None, Some(1800000000), false).await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    server
+        .remote
+        .lock()
+        .unwrap()
+        .zones
+        .push(json!({"id":"dates.example.","name":"dates.example."}));
+    site.call("POST", SYNC, Value::Null, 200).await;
+    let zones = settled(&site).await;
+    assert_eq!(zones[0]["name"], "dates.example");
+    assert_eq!(zones[0]["registered_at"], 1577836800);
+    assert_eq!(zones[0]["expires_at"], 1893456000);
+    assert_eq!(zones[1]["rdap_error"], "");
+    site.call("POST", BATCH, json!({"ids":[]}), 400).await;
+    let accepted = site
+        .call("POST", BATCH, json!({"ids":[id,id,9999]}), 202)
+        .await;
+    assert_eq!(accepted["queued"], 1);
+    let refreshed = settled(&site).await;
+    assert_eq!(refreshed[0], zones[0]);
+    assert_eq!(refreshed[1]["expires_at"], 1800000000);
+    assert_ne!(refreshed[1]["rdap_error"], "");
+    assert_eq!(server.writes(), 0);
+}
+
+#[tokio::test]
+async fn batch_expiry_changes_only_eligible_zones_and_can_disable_paused_reminders() {
+    const PATH: &str = "/api/dns/zones/expiry-notify";
+    let site = Site::new(true).await;
+    let server = Server::new().await;
+    server.remote.lock().unwrap().zones = (1..=3)
+        .map(|id| {
+            let name = format!("zone{id}.example.");
+            json!({"id":name,"name":name})
+        })
+        .collect();
+    let mut input = server.input();
+    input["notify"] = json!(true);
+    site.call("POST", ACCOUNTS, input.clone(), 201).await;
+    let expires = crate::store::now() + 86400 * 60;
+    for id in [1, 2] {
+        site.call(
+            "PUT",
+            &format!("/api/dns/zones/{id}"),
+            json!({
+                "group":"服务","remark":"官网","revision":1,"dates":{"expires_at":expires}
+            }),
+            204,
+        )
+        .await;
+    }
+    let target = |id: i64, revision: i64, account_revision: i64| json!({ "id":id, "revision":revision, "account_revision":account_revision });
+    let enable = |zones: Value| json!({"enabled":true,"zones":zones});
+    site.call("PUT", PATH, enable(json!([])), 400).await;
+    site.call(
+        "PUT",
+        PATH,
+        enable(json!([target(1, 2, 1), target(1, 2, 1)])),
+        400,
+    )
+    .await;
+    let zones = json!([target(1, 2, 1), target(2, 2, 1), target(3, 1, 1)]);
+    let result = site.call("PUT", PATH, enable(zones.clone()), 200).await;
+    assert_eq!(result, json!({"updated":2,"skipped":1}));
+    let stale = site
+        .call("PUT", PATH, json!({"enabled":false,"zones":zones}), 200)
+        .await;
+    assert_eq!(stale["updated"], 0);
+    let list = get(&site, "/api/dns").await;
+    for z in &list["zones"].as_array().unwrap()[..2] {
+        assert_eq!(z["expiry_notify"], true);
+        assert_eq!(z["revision"], 3);
+        assert_eq!(z["group"], "服务");
+        assert_eq!(z["remark"], "官网");
+        assert_eq!(z["expires_at"], expires);
+    }
+    assert_eq!(list["zones"][2]["expiry_notify"], false);
+    let history = get(&site, HISTORY).await;
+    assert_eq!(history["items"][0]["action"], "zone");
+    assert_eq!(history["items"][0]["notification"], "off");
+    input["revision"] = json!(1);
+    input["notify"] = json!(false);
+    site.call("PUT", ACCOUNT, input, 200).await;
+    let off = |rev| json!({"enabled":false,"zones":[target(1,3,rev),target(2,3,rev)]});
+    assert_eq!(site.call("PUT", PATH, off(1), 200).await["updated"], 0);
+    assert_eq!(site.call("PUT", PATH, off(2), 200).await["updated"], 2);
+    let blocked = site
+        .call("PUT", PATH, enable(json!([target(1, 4, 2)])), 200)
+        .await;
+    assert_eq!(blocked["updated"], 0);
+    assert_eq!(server.writes(), 0);
 }

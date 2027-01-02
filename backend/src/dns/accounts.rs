@@ -46,6 +46,35 @@ pub struct Save {
     channel_id: Option<i64>,
     #[serde(default)]
     watch: bool,
+    import: Option<Import>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Import {
+    All,
+    Only(Vec<String>),
+}
+
+// Same-name hosted zones can coexist. Do not publish a provider's opaque ID.
+fn zone_key(zone: &Zone) -> String {
+    use ring::digest::{Context, SHA256};
+    let mut hash = Context::new(&SHA256);
+    hash.update(zone.name.as_bytes());
+    hash.update(&[0]);
+    hash.update(zone.id.as_bytes());
+    hex::encode(&hash.finish().as_ref()[..16])
+}
+
+fn restrict(zones: &mut Vec<Zone>, selection: Option<&[String]>, strict: bool) -> Result<()> {
+    if let Some(keys) = selection {
+        let selected: HashSet<_> = keys.iter().collect();
+        zones.retain(|z| selected.contains(&zone_key(z)));
+        if strict && (keys.is_empty() || zones.len() != keys.len()) {
+            return Err(invalid("请重新获取域名列表并选择有效的域名"));
+        }
+    }
+    Ok(())
 }
 
 fn yes() -> bool {
@@ -57,6 +86,16 @@ fn yes() -> bool {
 pub struct Group {
     revision: i64,
     group: String,
+    remark: Option<String>,
+    expiry_notify: Option<bool>,
+    dates: Option<ManualDates>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManualDates {
+    registered_at: Option<i64>,
+    expires_at: i64,
 }
 
 fn public(spec: &Spec, mut fields: Credentials) -> Credentials {
@@ -252,7 +291,7 @@ async fn audit(tx: &Transaction<'_>, a: &Account, zone: &str, action: &str) -> R
     db::finish(tx, id, "success", 0, "").await
 }
 
-pub async fn verify(app: &Shared, input: Verify) -> Result<usize> {
+pub async fn verify(app: &Shared, input: Verify) -> Result<serde_json::Value> {
     let _guard = app.dns.lock(input.id.unwrap_or_default()).await?;
     let p = provider(&input.provider)?;
     let previous = saved(app, input.id, input.revision, &input.provider).await?;
@@ -282,7 +321,15 @@ pub async fn verify(app: &Shared, input: Verify) -> Result<usize> {
             Err(err) => failure(app, a, "verify", "", *err).await?,
         }
     }
-    Ok(result?.len())
+    let choices: Vec<_> = result?
+        .iter()
+        .map(|z| {
+            serde_json::json!({
+                "key": zone_key(z), "name": z.name, "count": z.count
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({"count": choices.len(), "zones": choices}))
 }
 
 pub async fn save(app: &Shared, id: Option<i64>, input: Save) -> Result<Account> {
@@ -311,7 +358,14 @@ pub async fn save(app: &Shared, id: Option<i64>, input: Save) -> Result<Account>
         &input.clear_secrets,
         app.dns.local,
     )?;
-    let zones = zones(p, &config, app.dns.local).await?;
+    let mut zones = zones(p, &config, app.dns.local).await?;
+    let strict = input.import.is_some();
+    let selection = match input.import {
+        Some(Import::All) => None,
+        Some(Import::Only(keys)) => Some(keys),
+        None => previous.as_ref().and_then(|a| a.selection.clone()),
+    };
+    restrict(&mut zones, selection.as_deref(), strict)?;
     // Re-check the key after the remote call and before saving any ciphertext.
     let key = app.dns.key(previous.is_none() && anchor.is_none()).await?;
     if let Some(a) = previous.as_ref().or(anchor.as_ref()) {
@@ -334,6 +388,7 @@ pub async fn save(app: &Shared, id: Option<i64>, input: Save) -> Result<Account>
                 notify: input.notify,
                 channel_id: input.channel_id,
                 watch: input.watch,
+                selection,
                 revision: input.revision.unwrap_or_default(),
                 synced_at: None,
                 error: String::new(),
@@ -346,6 +401,7 @@ pub async fn save(app: &Shared, id: Option<i64>, input: Save) -> Result<Account>
             Ok(a)
         })
         .await?;
+    app.dns.registry_wake.notify_one();
     saved.config = public(&spec, config);
     Ok(saved)
 }
@@ -355,19 +411,21 @@ pub async fn sync(app: &Shared, id: i64) -> Result<usize> {
     let a = app.db.read(async |tx| db::account(tx, id).await).await?;
     let p = provider(&a.provider)?;
     let config = app.dns.key(false).await?.credentials(&a)?;
-    let list = match zones(p, &config, app.dns.local).await {
+    let mut list = match zones(p, &config, app.dns.local).await {
         Ok(list) => list,
         Err(err) => {
             failure(app, &a, "sync", "", err).await?;
             return Err(err.into());
         }
     };
+    restrict(&mut list, a.selection.as_deref(), false)?;
     app.db
         .run(async |tx| {
             db::sync(tx, &a, &list).await?;
             audit(tx, &a, "", "sync").await
         })
         .await?;
+    app.dns.registry_wake.notify_one();
     Ok(list.len())
 }
 
@@ -384,6 +442,10 @@ pub async fn remove(app: &Shared, id: i64, revision: i64) -> Result<()> {
 
 pub async fn group(app: &Shared, id: i64, input: Group) -> Result<()> {
     let group = input.group.trim();
+    let remark = input.remark.as_deref().map(str::trim);
+    if remark.is_some_and(|s| !valid_text(s, 200)) {
+        return Err(invalid("域名备注最多 200 个字符"));
+    }
     if !valid_text(group, 60) {
         return Err(invalid("分组名称最多 60 个字符"));
     }
@@ -396,8 +458,39 @@ pub async fn group(app: &Shared, id: i64, input: Group) -> Result<()> {
         .run(async |tx| {
             let zone = db::zone(tx, id).await?;
             let a = db::account(tx, zone.account_id).await?;
-            db::group(tx, id, input.revision, group).await?;
-            audit(tx, &a, &zone.name, "account").await
+            if let Some(dates) = &input.dates {
+                if !(1..=253402300799).contains(&dates.expires_at)
+                    || dates
+                        .registered_at
+                        .is_some_and(|date| date <= 0 || date >= dates.expires_at)
+                {
+                    return Err(invalid("请确认注册时间早于到期时间"));
+                }
+                db::expiry::save_dates(
+                    tx,
+                    &zone,
+                    dates.registered_at,
+                    Some(dates.expires_at),
+                    true,
+                )
+                .await?;
+            }
+            if input.expiry_notify == Some(true) && !zone.expiry_notify {
+                if !a.notify {
+                    return Err(invalid("请先开启服务商账号的通知通道"));
+                }
+                if zone.expires_at.is_none() && input.dates.is_none() {
+                    return Err(invalid("请先查询域名到期时间"));
+                }
+            }
+            db::group(tx, id, input.revision, group, remark, input.expiry_notify).await?;
+            let action =
+                if remark.is_some() || input.expiry_notify.is_some() || input.dates.is_some() {
+                    "zone"
+                } else {
+                    "account"
+                };
+            audit(tx, &a, &zone.name, action).await
         })
         .await
 }

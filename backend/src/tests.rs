@@ -41,9 +41,12 @@ impl Site {
     ) -> Self {
         let db = store::Db::test().await;
         let dir = tempfile::tempdir().unwrap();
+        // Test imports must not send fixture domain names to public registries.
+        let mut dns = crate::dns::Service::new(dir.path(), local_hooks);
+        dns.registry_lookup = dns::registry_dates;
         let app = Arc::new(App {
             db: db.clone(),
-            dns: crate::dns::Service::new(dir.path(), local_hooks),
+            dns,
             auth: auth::Auth::new(ADMIN.into()).unwrap(),
             github,
             local_hooks,

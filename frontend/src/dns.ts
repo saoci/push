@@ -22,6 +22,7 @@ export interface DnsAccount {
   config: Record<string, string>
   notify: boolean
   channel_id: number | null
+  selection?: string[] | null
   watch: boolean
   revision: number
   synced_at: number | null
@@ -33,6 +34,14 @@ export interface DnsZone {
   account_id: number
   name: string
   group: string
+  remark?: string
+  manual_dates?: boolean
+  registered_at?: number | null
+  expires_at?: number | null
+  checked_at?: number | null
+  rdap_pending?: boolean
+  rdap_error?: string
+  expiry_notify?: boolean
   count: number | null
   synced_at: number | null
   revision: number
@@ -84,7 +93,7 @@ export interface DnsDiff {
 
 export const eventLabels = {
   create: "添加", update: "修改", delete: "删除", batch: "批量变更",
-  external: "外部变更", sync: "同步", verify: "验证", account: "账号设置",
+  external: "外部变更", sync: "同步", verify: "验证", account: "账号设置", zone: "域名设置", expiry: "域名到期提醒",
 }
 export const resultLabels = {
   success: "已确认", failed: "失败", unknown: "结果未知", partial: "部分完成", pending: "处理中",
@@ -109,6 +118,7 @@ export interface DnsEvent extends DnsResult {
   zone: string
   action: keyof typeof eventLabels
   at: number
+  expires_at?: number | null
   details: DnsDiff[]
   notification: keyof typeof noticeLabels
   notify_error: string

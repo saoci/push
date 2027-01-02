@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use tokio_postgres::{Row, Transaction};
 
 mod changes;
+pub mod expiry;
 mod notifications;
 pub use changes::{Detail, Filter, finish, history, interrupt, pending, progress, start};
 pub use notifications::start_worker;
@@ -38,6 +39,7 @@ pub struct Account {
     pub notify: bool,
     pub channel_id: Option<i64>,
     pub watch: bool,
+    pub selection: Option<Vec<String>>,
     pub revision: i64,
     pub synced_at: Option<i64>,
     pub error: String,
@@ -54,6 +56,7 @@ impl Account {
             notify: row.try_get("notify")?,
             channel_id: row.try_get("channel_id")?,
             watch: row.try_get("watch")?,
+            selection: row.try_get("selection")?,
             revision: row.try_get("revision")?,
             synced_at: row.try_get("synced_at")?,
             error: row.try_get("error")?,
@@ -69,6 +72,14 @@ pub struct ZoneRow {
     pub remote_id: String,
     pub name: String,
     pub group: String,
+    pub remark: String,
+    pub manual_dates: bool,
+    pub registered_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub checked_at: Option<i64>,
+    pub rdap_pending: bool,
+    pub rdap_error: String,
+    pub expiry_notify: bool,
     pub count: Option<u32>,
     pub synced_at: Option<i64>,
     #[serde(skip)]
@@ -84,6 +95,14 @@ impl ZoneRow {
             remote_id: row.try_get("remote_id")?,
             name: row.try_get("name")?,
             group: row.try_get("group_name")?,
+            remark: row.try_get("remark")?,
+            manual_dates: row.try_get("manual_dates")?,
+            registered_at: row.try_get("registered_at")?,
+            expires_at: row.try_get("expires_at")?,
+            checked_at: row.try_get("checked_at")?,
+            rdap_pending: row.try_get("rdap_pending")?,
+            rdap_error: row.try_get("rdap_error")?,
+            expiry_notify: row.try_get("expiry_notify")?,
             count: row
                 .try_get::<_, Option<i64>>("record_count")?
                 .map(u32::try_from)
@@ -171,22 +190,23 @@ pub async fn save(
         &a.channel_id,
         &a.watch,
         &at,
+        &a.selection,
         &a.revision,
     ];
     let saved = if a.revision == 0 {
         db.query_opt(
-            "INSERT INTO dns_accounts(id,name,provider,secret,notify,channel_id,watch,synced_at)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+            "INSERT INTO dns_accounts(id,name,provider,secret,notify,channel_id,watch,synced_at,selection)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
              ON CONFLICT(name) DO NOTHING RETURNING *",
-            &args[..8],
+            &args[..9],
         )
         .await?
         .ok_or(Error(StatusCode::CONFLICT, "DNS 账号名称已存在"))?
     } else {
         db.query_opt(
             "UPDATE dns_accounts SET name=$2,secret=$4,notify=$5,channel_id=$6,
-             watch=$7,synced_at=$8,revision=revision+1,error=''
-             WHERE id=$1 AND provider=$3 AND revision=$9 RETURNING *",
+             watch=$7,synced_at=$8,selection=$9,revision=revision+1,error=''
+             WHERE id=$1 AND provider=$3 AND revision=$10 RETURNING *",
             args,
         )
         .await?
@@ -210,11 +230,19 @@ pub async fn remove(db: &Transaction<'_>, id: i64, revision: i64) -> Result<()> 
     Ok(())
 }
 
-pub async fn group(db: &Transaction<'_>, id: i64, revision: i64, group: &str) -> Result<()> {
+pub async fn group(
+    db: &Transaction<'_>,
+    id: i64,
+    revision: i64,
+    group: &str,
+    remark: Option<&str>,
+    expiry_notify: Option<bool>,
+) -> Result<()> {
     if db
         .execute(
-            "UPDATE dns_zones SET group_name=$3,revision=revision+1 WHERE id=$1 AND revision=$2",
-            &[&id, &revision, &group],
+            "UPDATE dns_zones SET group_name=$3,remark=COALESCE($4,remark),
+             expiry_notify=COALESCE($5,expiry_notify),revision=revision+1 WHERE id=$1 AND revision=$2",
+            &[&id, &revision, &group, &remark, &expiry_notify],
         )
         .await?
         == 0
@@ -260,11 +288,21 @@ async fn replace_zones(db: &Transaction<'_>, id: i64, zones: &[Zone], reset: boo
             DELETE FROM dns_zones z WHERE z.account_id=$1
               AND NOT EXISTS(SELECT FROM incoming i WHERE i.remote_id=z.remote_id)
          ), added AS (
-            INSERT INTO dns_zones(account_id,remote_id,name,record_count)
-            SELECT $1,i.remote_id,i.name,i.n FROM incoming i
+            INSERT INTO dns_zones(account_id,remote_id,name,record_count,rdap_pending)
+            SELECT $1,i.remote_id,i.name,i.n,TRUE FROM incoming i
             WHERE NOT EXISTS(SELECT FROM dns_zones z WHERE z.account_id=$1 AND z.remote_id=i.remote_id)
          ), changed AS (
             UPDATE dns_zones z SET name=i.name,record_count=i.n,
+              manual_dates=z.name=i.name AND z.manual_dates,
+              registered_at=CASE WHEN z.name=i.name THEN z.registered_at END,
+              expires_at=CASE WHEN z.name=i.name THEN z.expires_at END,
+              checked_at=CASE WHEN z.name=i.name THEN z.checked_at END,
+              rdap_pending=z.name<>i.name OR z.rdap_pending,
+              rdap_error=CASE WHEN z.name=i.name THEN z.rdap_error ELSE '' END,
+              expiry_stage=CASE WHEN z.name=i.name THEN z.expiry_stage END,
+              expiry_notify=z.name=i.name AND z.expiry_notify,
+              rdap_next=CASE WHEN z.name=i.name THEN z.rdap_next ELSE 0 END,
+              remark=CASE WHEN z.name<>i.name THEN '' ELSE z.remark END,
               group_name=CASE WHEN z.name<>i.name THEN '' ELSE z.group_name END,
               revision=z.revision+CASE WHEN $5 OR z.name<>i.name THEN 1 ELSE 0 END,
               watch_ready=FALSE,

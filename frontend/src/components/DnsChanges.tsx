@@ -44,6 +44,7 @@ function Details({ event, provider, close }: { event: DnsEvent; provider: string
               <p>推送通知 · {noticeLabels[event.notification]}</p>
               {event.notify_error && <p className="dns-error">{event.notify_error}</p>}
             </div>
+            {event.expires_at && <p>域名到期时间 · {timestamp(event.expires_at)}</p>}
             {event.batch && <CopyValue label="消息批次" value={event.batch} />}
             {event.details.length > 0 && (
               <>

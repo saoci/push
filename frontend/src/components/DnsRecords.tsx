@@ -19,6 +19,7 @@ interface Props {
   reload: () => void
   addAccount: () => void
   hasAccounts: boolean
+  manageAccounts?: () => void
 }
 
 function ZonePicker({ zones, selected, select }: Pick<Props, "zones" | "selected" | "select">) {
@@ -51,13 +52,17 @@ export function DnsRecords(props: Props) {
     <>
       <div className="dns-toolbar">
         {!!props.zones.length && <ZonePicker {...props} />}
+        {props.hasAccounts && !props.zones.length && (
+          <Button onClick={props.manageAccounts}>管理服务商账号</Button>
+        )}
         {!props.hasAccounts && (
           <Button variant="primary" icon={Plus} onClick={props.addAccount} disabled={props.blocked}>添加账号</Button>
         )}
       </div>
       <Empty
         size="sm" title={props.zones.length ? "请选择要管理的域名" : "暂无域名"}
-        description={props.zones.length ? "可以按账号或域名搜索。" : "添加服务商账号并同步域名后，就可以管理解析记录。"}
+        description={props.zones.length ? "可以按账号或域名搜索。" : props.hasAccounts
+          ? "请在服务商账号中调整导入范围，或同步已有域名。" : "添加服务商账号并同步域名后，就可以管理解析记录。"}
       />
     </>
   )
@@ -160,20 +165,25 @@ function RecordList(props: Props & { zone: DnsDomain }) {
 
   return (
     <>
-      <div className="dns-toolbar">
-        <Search label="搜索主机记录或记录值" value={search} change={(s) => { find(s); reset() }} />
+      <div className="dns-toolbar dns-record-header">
         <ZonePicker {...props} />
-        <Select<string>
-          aria-label="筛选记录类型" value={type}
-          items={[{ value: "all", label: "全部类型" }, ...types]}
-          onValueChange={(v) => { if (v) choose(v); reset() }}
-        />
+        <span className="muted">{provider.name}{data && " · " + records.length + " 条记录"}</span>
         <span className="dns-spacer" />
         <Button icon={ArrowsClockwise} loading={loading} onClick={() => {
           setSelection(undefined)
           update((n) => n + 1)
         }}>刷新解析</Button>
         <Button variant="primary" icon={Plus} disabled={disabled} onClick={() => open("create", [])}>添加记录</Button>
+      </div>
+      <div className="dns-toolbar dns-record-filter">
+        <Search label="搜索主机记录或记录值" value={search} change={(s) => { find(s); reset() }} />
+        <Select<string>
+          aria-label="筛选记录类型" value={type}
+          items={[{ value: "all", label: "全部类型" }, ...types]}
+          onValueChange={(v) => { if (v) choose(v); reset() }}
+        />
+        <span className="dns-spacer" />
+        {data && !data.stale && <span className="muted">上次读取 {timestamp(data.synced_at)}</span>}
       </div>
       <Alert text={problem} />
       <Alert text={error || data?.error || ""} />

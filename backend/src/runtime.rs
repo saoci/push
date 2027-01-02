@@ -209,6 +209,7 @@ pub async fn start(app: &Shared) -> Result<()> {
     crate::monitor::start(app);
     crate::store::dns::start_worker(app);
     crate::dns::start_watch(app);
+    crate::dns::registration::start(app);
     for _ in 0..4 {
         let weak = Arc::downgrade(app);
         let wake = app.runtime.wake.clone();
