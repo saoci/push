@@ -103,11 +103,13 @@ export function Navigation({ page, connected, error, version, exiting, signout }
         </Sidebar.Menu>
       </Sidebar.Content>
       <Sidebar.Footer className="nav-foot">
-        <span className="inline-item">
-          <span className={error ? "dot failed" : connected ? "dot success" : "dot"} />
-          {error ? "连接异常" : connected ? "服务正常" : "连接中"}
-        </span>
-        <span className="version">v{version}</span>
+        <div className="nav-status">
+          <span className="inline-item">
+            <span className={error ? "dot failed" : connected ? "dot success" : "dot"} />
+            {error ? "连接异常" : connected ? "服务正常" : "连接中"}
+          </span>
+          <span className="version truncate-text" title={"v" + version}>v{version}</span>
+        </div>
         <div className="nav-actions">
           <ThemePicker />
           <Button

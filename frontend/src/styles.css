@@ -120,7 +120,11 @@ aside.console-nav {
   padding-bottom: 12px;
   border: 0;
 }
-.console-nav[data-state="collapsed"] :is(.brand span, .version, .nav-foot .inline-item) {
+.nav-status {
+  display: grid;
+  min-width: 0;
+}
+.console-nav[data-state="collapsed"] :is(.brand span, .nav-status, .theme-picker) {
   display: none;
 }
 .console-nav[data-state="collapsed"] :is(.nav-head, .nav-foot) {
@@ -199,10 +203,6 @@ aside.console-nav {
 }
 .nav-actions {
   gap: 4px;
-}
-.console-nav .nav-foot .version,
-.console-nav[data-state="collapsed"] .theme-picker {
-  display: none;
 }
 .login-panel {
   width: min(404px, 100%);
