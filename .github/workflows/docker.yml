@@ -41,34 +41,63 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test and build
+      - name: Prepare BuildKit and registry cache
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,115}$ ]]
-          docker build --build-arg GATEWAY_RELEASE_TAG="$TAG" --target test -t gateway:tests .
-          docker run --rm --network "${{ job.services.postgres.network }}" -e TEST_DATABASE_URL gateway:tests
-          docker build --build-arg GATEWAY_RELEASE_TAG="$TAG" -t gateway:check .
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/gateway"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          echo "CACHE=$image:buildcache-$ARCH" >> "$GITHUB_ENV"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --driver docker-container --use --bootstrap
+      - name: Test and build in parallel
+        env:
+          POSTGRES_NETWORK: ${{ job.services.postgres.network }}
+        run: |
+          set -euo pipefail
+          build=(docker buildx build --load --build-arg "GATEWAY_RELEASE_TAG=$TAG"
+                 --cache-from "type=registry,ref=$CACHE-web")
+          (
+            "${build[@]}" --cache-from "type=registry,ref=$CACHE-release" --target runtime -t gateway:check .
+            echo "- Release image: ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
+          ) &
+          release_pid=$!
+          "${build[@]}" --cache-from "type=registry,ref=$CACHE-test" --target test -t gateway:tests .
+          echo "- Test image: ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
+          test_start=$SECONDS
+          docker run --rm --network "$POSTGRES_NETWORK" -e TEST_DATABASE_URL gateway:tests
+          echo "- Backend tests: $((SECONDS - test_start))s" >> "$GITHUB_STEP_SUMMARY"
+          wait "$release_pid"
       - name: Check image size, login, push and restart
         env:
           POSTGRES_NETWORK: ${{ job.services.postgres.network }}
         run: bash .github/smoke.sh gateway:check
+      - name: Cache dependencies for future release tags
+        run: |
+          set -euo pipefail
+          # Export only dependency stages, without application source or binaries.
+          for stage in web test release; do
+            docker buildx build --target "$stage-deps" --output type=cacheonly \
+              --cache-from "type=registry,ref=$CACHE-$stage" \
+              --cache-to "type=registry,ref=$CACHE-$stage,mode=max,ignore-error=true" .
+          done
       - name: Publish platform image and Docker archive
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/gateway"
-          docker tag gateway:check "$image:$TAG-$ARCH"
-          docker tag gateway:check "$image:$TAG"
+          docker tag gateway:check "$IMAGE:$TAG-$ARCH"
+          docker tag gateway:check "$IMAGE:$TAG"
           file="gateway-linux-$ARCH.tar.gz"
-          docker save "$image:$TAG" | gzip -9 > "$file"
+          docker save "$IMAGE:$TAG" | gzip -9 > "$file"
           bytes=$(wc -c < "$file")
           echo "Offline archive ($ARCH): $bytes bytes" >> "$GITHUB_STEP_SUMMARY"
           (( bytes <= 50000000 ))
           sha256sum "$file" > "$file.sha256"
           gh release upload "$TAG" "$file" "$file.sha256" --clobber
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$image:$TAG-$ARCH"
+          docker push "$IMAGE:$TAG-$ARCH"
 
   publish:
     name: Publish multi-platform image

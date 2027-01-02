@@ -57,11 +57,23 @@ index=$(curl -fsS "$url/")
 [[ "$index" == *'id="root"'* ]]
 [[ "$index" == *'href="/gateway.svg"'* ]]
 [[ $(curl -fsS -o /dev/null -w '%{content_type}' "$url/gateway.svg") == image/svg+xml* ]]
-script=$(sed -n 's/.*src="\(\/assets\/[^"]*\.js\)".*/\1/p' <<< "$index")
-style=$(sed -n 's/.*href="\(\/assets\/[^"]*\.css\)".*/\1/p' <<< "$index")
-[[ -n "$script" && -n "$style" ]]
-[[ $(curl -fsS -o /dev/null -w '%{content_type}' "$url$script") == text/javascript* ]]
-[[ $(curl -fsS -o /dev/null -w '%{content_type}' "$url$style") == text/css* ]]
+check_assets() {
+  local pattern=$1 expected=$2 assets asset actual
+  assets=$(grep -oE "$pattern" <<< "$index" | cut -d '"' -f2) || {
+    echo "No $expected assets found in index.html" >&2
+    return 1
+  }
+  while IFS= read -r asset; do
+    echo "Checking $asset"
+    actual=$(curl -fsS -o /dev/null -w '%{content_type}' "$url$asset")
+    if [[ ${actual%%;*} != "$expected" ]]; then
+      echo "Expected $expected for $asset, got $actual" >&2
+      return 1
+    fi
+  done <<< "$assets"
+}
+check_assets 'src="/assets/[^"]+\.js"' text/javascript
+check_assets 'href="/assets/[^"]+\.css"' text/css
 [[ $(curl -s -o /dev/null -w '%{http_code}' -d 'content=no' "$url/push") == 401 ]]
 curl -fsS -H "Authorization: Bearer $push_token" -d 'content=smoke' "$url/push" \
   | jq -e '.success and .results[0].kind=="inbox"'

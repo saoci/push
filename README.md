@@ -26,6 +26,8 @@
 
 ## 启动
 
+部署时使用 `ghcr.io/saoci/gateway:latest` 或指定版本标签。`buildcache-*` 标签仅供发布流程复用编译依赖。
+
 准备一个容器可访问的 PostgreSQL 14+ 数据库。Gateway 账号需有权在默认 schema 中创建表、索引、函数和触发器。首次启动会自动建表，每个 schema 只运行一个实例。
 
 在 [docker-compose.yml](docker-compose.yml) 所在目录创建 `.env`，填入实际连接地址。用户名和密码中的特殊字符需做 URL 编码。请勿提交或分享 `.env`。

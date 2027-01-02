@@ -13,6 +13,7 @@
 !frontend/vite.config.ts
 !frontend/public/
 !frontend/public/gateway.svg
+!frontend/public/theme-init.js
 !frontend/src/
 !frontend/src/**
 !frontend/tests/
