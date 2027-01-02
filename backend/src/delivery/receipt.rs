@@ -80,6 +80,14 @@ fn reason(path: &str, value: &Value) -> Option<String> {
 }
 
 impl Receipt {
+    pub(crate) fn comparison(path: &str, equals: &Value) -> Self {
+        Self {
+            path: path.to_owned(),
+            equals: equals.clone(),
+            error_path: String::new(),
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !valid(&self.path)
             || (!self.error_path.is_empty() && !valid(&self.error_path))

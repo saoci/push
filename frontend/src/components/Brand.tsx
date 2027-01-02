@@ -2,8 +2,8 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { SkeletonLine, Tooltip } from "@cloudflare/kumo"
 import { useRemote, type SiteInfo } from "../api"
 
-export const defaultSite = { name: "Push", logo: "" }
-const defaultLogo = "/push.svg"
+export const defaultSite = { name: "Gateway", logo: "" }
+export const defaultLogo = "/gateway.svg"
 
 interface SiteState {
   site?: SiteInfo
@@ -19,7 +19,8 @@ export function SiteProvider({ children }: { children: ReactNode }) {
   const site = updated ?? data ?? (error ? defaultSite : undefined)
 
   useEffect(() => {
-    if (!site) return
+    // The public page owns its title and icon, even if site loads later.
+    if (!site || /^\/status(?:\/|$)/.test(location.pathname)) return
     document.title = site.name + " · 消息推送"
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
     if (icon) icon.href = site.logo || defaultLogo

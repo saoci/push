@@ -8,24 +8,21 @@ RUN npm test && npm run build
 
 FROM rust:1.100.1-alpine AS source
 RUN apk add --no-cache build-base
-# The app stores JSON as text. No loadable modules, full-text or spatial indexes are used.
-ENV LIBSQLITE3_FLAGS="-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 \
-    -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_LOAD_EXTENSION \
-    -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_JSON -DSQLITE_OMIT_DEPRECATED"
 WORKDIR /build/backend
 COPY backend/ ./
 COPY --from=web /build/frontend/dist ../frontend/dist
 
 FROM source AS test
-RUN cargo test --locked
+RUN cargo test --locked --no-run
+CMD ["cargo", "test", "--locked", "--offline"]
 
 FROM source AS build
 # Explicit --target keeps the static CRT flag off host-side procedural macros.
 RUN target="$(rustc -vV | sed -n 's/^host: //p')" \
     && TARGET_CFLAGS="-Oz -fno-unwind-tables -fno-asynchronous-unwind-tables" \
        RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target "$target" \
-    && cp "target/$target/release/push" /push \
-    && ! readelf -l /push | grep -q INTERP \
+    && cp "target/$target/release/gateway" /gateway \
+    && ! readelf -l /gateway | grep -q INTERP \
     && mkdir -m 700 /data
 
 # Pin the packer and verify both its archive and the packed binary.
@@ -43,16 +40,16 @@ RUN set -eu; \
       curl -fsSL --retry 3 "https://github.com/upx/upx/releases/download/v5.3.1/$name.tar.xz" -o /tmp/upx.tar.xz; \
       echo "$sha  /tmp/upx.tar.xz" | sha256sum -c -; \
       tar -xJf /tmp/upx.tar.xz -C /tmp "$name/upx"; \
-      "/tmp/$name/upx" "$@" /push; \
-      "/tmp/$name/upx" -t /push; \
+      "/tmp/$name/upx" "$@" /gateway; \
+      "/tmp/$name/upx" -t /gateway; \
     fi
 
 FROM scratch
-LABEL org.opencontainers.image.source="https://github.com/saoci/push" \
+LABEL org.opencontainers.image.source="https://github.com/saoci/gateway" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=build --chown=65532:65532 /data /data
-COPY --from=packed /push /push
+COPY --from=packed /gateway /gateway
 # Initialize the bind mount, then drop to 65532:65532 before starting Tokio.
 ENV DATA_DIR=/data BIND_ADDR=0.0.0.0
 EXPOSE 3000
-ENTRYPOINT ["/push", "--container"]
+ENTRYPOINT ["/gateway", "--container"]

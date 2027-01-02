@@ -1,15 +1,18 @@
 [package]
-name = "push"
+name = "gateway"
 version = "0.3.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/saoci/push"
+repository = "https://github.com/saoci/gateway"
 description = "Self-hosted, single-user message delivery service"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "query", "tokio", "ws"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util"] }
-tokio-rusqlite = { version = "0.11", features = ["bundled"] }
+tokio-postgres = { version = "0.7", features = ["array-impls"] }
+tokio-postgres-rustls = { version = "0.14", features = ["ring", "webpki-roots"] }
+deadpool-postgres = "0.15"
+dotenvy = "0.15"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -25,6 +28,7 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "webpki-roots", "ring"] }
 uuid = { version = "1", features = ["v4"] }
 png = "0.18"
+x509-cert = { version = "0.2.5", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

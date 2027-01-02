@@ -25,6 +25,9 @@ import { Trend } from "./components/Trend"
 import { useLive } from "./hooks/useLive"
 import "./styles.css"
 
+const Monitors = lazy(() => import("./pages/Monitors"))
+const PublicStatus = lazy(() => import("./pages/PublicStatus"))
+const MonitorSummary = lazy(() => import("./components/MonitorSummary"))
 const Messages = lazy(() => import("./pages/Messages"))
 const Channels = lazy(() => import("./pages/Channels"))
 const Settings = lazy(() => import("./pages/Settings"))
@@ -60,6 +63,7 @@ function Console({
 }) {
   const { isMobile, openMobile } = useSidebar()
   const [page, navigate] = useState(current)
+  const section = pages[page].hash
   const [revision, update] = useState(0)
   const refresh = useCallback(() => update((n) => n + 1), [])
   const [feed, updateFeed] = useState(0)
@@ -153,7 +157,7 @@ function Console({
             onClick={refresh}
           />
           <Button
-            variant="primary"
+            variant={section === "#monitors" ? "secondary" : "primary"}
             icon={PaperPlaneTilt}
             disabled={!selected}
             onClick={() => start(selected)}
@@ -161,7 +165,7 @@ function Console({
             发送消息
           </Button>
         </header>
-        <Alert text={error || logoutError || (page === 5 ? authError : preferences.error)} />
+        <Alert text={error || logoutError || (section === "#settings" ? authError : preferences.error)} />
         {!persist && !selected && channels.length > 0 && (
           <Alert text="当前默认通道需要本地收件箱，请修改默认通道或开启消息记录。" />
         )}
@@ -184,9 +188,14 @@ function Console({
             action={<Button variant="ghost" shape="square" aria-label="关闭通知" icon={X} onClick={() => show(null)} />}
           />
         )}
-        {page === 0 && <Trend revision={recordsVersion} />}
-        <Suspense fallback={<PanelLoading label={page === 0 ? "正在加载最近消息" : "正在加载" + pages[page].title} />}>
-          {page === 0 && (
+        {section === "#overview" && (
+          <>
+            <Trend revision={recordsVersion} />
+            <Suspense fallback={null}><MonitorSummary revision={revision} /></Suspense>
+          </>
+        )}
+        <Suspense fallback={<PanelLoading label={section === "#overview" ? "正在加载最近消息" : "正在加载" + pages[page].title} />}>
+          {section === "#overview" && (
             <Messages
               {...historyProps}
               more={() => {
@@ -194,7 +203,10 @@ function Console({
               }}
             />
           )}
-          {page === 1 &&
+          {section === "#monitors" && (
+            <Monitors channels={usable} revision={revision} messageFeed={feed} refresh={refresh} />
+          )}
+          {section === "#channels" &&
             (loading && !channels.length ? (
               <PanelLoading label="正在加载通道" />
             ) : (
@@ -207,10 +219,10 @@ function Console({
                 onReport={show}
               />
             ))}
-          {page === 2 && <Messages {...historyProps} />}
-          {page === 3 && <Webhooks channels={channels} persist={persist} revision={revision} refresh={refresh} />}
-          {page === 4 && <Guide />}
-          {page === 5 && (
+          {section === "#messages" && <Messages {...historyProps} />}
+          {section === "#webhooks" && <Webhooks channels={channels} persist={persist} revision={revision} refresh={refresh} />}
+          {section === "#api" && <Guide />}
+          {section === "#settings" && (
             <Settings
               channels={channels}
               revision={revision}
@@ -359,6 +371,7 @@ function Login({
             </Button>
           )}
         </form>
+        <a href="/status" className="text-action">查看服务状态</a>
       </LayerCard>
     </main>
   )
@@ -372,7 +385,9 @@ createRoot(document.getElementById("root")!).render(
   >
     <Toasty toastManager={toasts}>
       <SiteProvider>
-        <App />
+        {/^\/status(?:\/|$)/.test(location.pathname) ? (
+          <Suspense fallback={<PanelLoading label="正在加载服务状态" />}><PublicStatus /></Suspense>
+        ) : <App />}
       </SiteProvider>
     </Toasty>
   </KumoLocaleProvider>,

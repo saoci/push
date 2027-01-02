@@ -4,6 +4,7 @@ mod auth;
 mod container;
 mod delivery;
 mod input;
+mod monitor;
 mod render;
 mod runtime;
 mod store;
@@ -43,6 +44,8 @@ struct App {
     auth: auth::Auth,
     github: api::github::Github,
     local_hooks: bool,
+    local_monitors: bool,
+    probe_slots: Semaphore,
     aliases: Vec<String>,
     capacity: Arc<Semaphore>,
     backup_slots: Arc<Semaphore>,
@@ -98,6 +101,37 @@ fn router(state: Shared) -> Router {
                 .put(api::github::configure)
                 .delete(api::github::unbind),
         )
+        .route(
+            "/monitors",
+            get(api::monitors::list).post(api::monitors::create),
+        )
+        .route(
+            "/status-pages",
+            get(api::status_pages::list)
+                .post(api::status_pages::create)
+                .layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route(
+            "/status-pages/{id}",
+            get(api::status_pages::detail)
+                .put(api::status_pages::update)
+                .delete(api::status_pages::delete)
+                .layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route("/monitors/summary", get(api::monitors::overview))
+        .route("/monitors/preview", post(api::monitors::preview))
+        .route("/monitors/{id}/mute", put(api::monitors::mute))
+        .route("/monitors/stream", get(api::history::monitor_events))
+        .route(
+            "/monitors/{id}",
+            get(api::monitors::detail)
+                .put(api::monitors::update)
+                .delete(api::monitors::delete),
+        )
+        .route("/monitors/{id}/pause", put(api::monitors::pause))
+        .route("/monitors/{id}/check", post(api::monitors::check))
+        .route("/monitors/{id}/test", post(api::monitors::test))
+        .route("/monitors/{id}/rotate", post(api::monitors::rotate))
         .route("/webhooks", get(api::hooks::list).post(api::hooks::create))
         .route("/webhooks/preview", post(api::hooks::preview))
         .route(
@@ -152,6 +186,11 @@ fn router(state: Shared) -> Router {
         )
         .route(api::github::CALLBACK, get(api::github::callback))
         .route("/message/{link}", get(api::history::page))
+        .route("/heartbeat/{key}", post(api::monitors::heartbeat))
+        .route("/api/status", get(api::status_pages::default_page))
+        .route("/api/status/{slug}", get(api::status_pages::public))
+        .route("/status/{slug}", get(api::status_pages::shell))
+        .route("/status/{slug}/", get(api::status_pages::shell))
         .route("/healthz", get(health))
         .fallback(fallback)
         .layer(middleware::from_fn_with_state(
@@ -172,10 +211,7 @@ async fn fallback(State(app): State<Shared>, req: Request) -> Response {
 }
 
 async fn health(State(state): State<Shared>) -> Result<&'static str> {
-    state
-        .db
-        .run(|db| Ok(db.query_row("SELECT 1", [], |_| Ok(()))?))
-        .await?;
+    state.db.check_health().await?;
     Ok("ok")
 }
 
@@ -197,7 +233,11 @@ async fn assets(req: Request) -> Response {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     let path = req.uri().path().trim_start_matches('/');
-    let path = if path.is_empty() { "index.html" } else { path };
+    let path = if matches!(path, "" | "status" | "status/") {
+        "index.html"
+    } else {
+        path
+    };
     let Some(file) = WEB.get_file(path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -217,7 +257,7 @@ async fn assets(req: Request) -> Response {
 async fn assets(_req: Request) -> impl IntoResponse {
     (
         StatusCode::NOT_FOUND,
-        "Run npm ci && npm run build in frontend/ and rebuild Push.",
+        "Run npm ci && npm run build in frontend/ and rebuild Gateway.",
     )
 }
 
@@ -229,6 +269,17 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     serve()
 }
 
+fn database_url() -> std::result::Result<String, &'static str> {
+    let url = env::var("DATABASE_URL").ok().or_else(|| {
+        dotenvy::dotenv_iter()
+            .ok()?
+            .flatten()
+            .find_map(|(name, value)| (name == "DATABASE_URL").then_some(value))
+    });
+    url.filter(|s| !s.trim().is_empty())
+        .ok_or("请在环境变量或 .env 中设置 DATABASE_URL")
+}
+
 #[tokio::main]
 async fn serve() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(env::var_os("DATA_DIR").unwrap_or_else(|| "data".into()));
@@ -238,27 +289,41 @@ async fn serve() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Err(env::VarError::NotPresent) => Ipv4Addr::LOCALHOST,
         Err(error) => return Err(error.into()),
     };
+    let url = database_url()?;
     let listener = TcpListener::bind((address, port)).await?;
     std::fs::create_dir_all(&dir)?;
-    let auth = auth::Auth::load(&dir)?;
-    let db = store::Db::open(dir.join("push.db")).await?;
+    let db = store::Db::open(&url).await.map_err(|err| err.1)?;
+    let result = serve_app(listener, &dir, db.clone()).await;
+    // Free the schema for an immediate restart even if application setup failed.
+    let released = db.release().await.map_err(|e| e.1.into());
+    result.and(released)
+}
+
+async fn serve_app(
+    listener: TcpListener,
+    dir: &std::path::Path,
+    db: store::Db,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let auth = auth::Auth::load(dir)?;
     let app = App {
         auth,
         db,
         github: Default::default(),
         aliases: api::compat::aliases(&env::var("PUSH_ALIASES").unwrap_or_default())?,
+        local_monitors: env::var("ALLOW_LOCAL_MONITORS").as_deref() == Ok("1"),
+        probe_slots: Semaphore::new(16),
         local_hooks: env::var("ALLOW_LOCAL_WEBHOOKS").as_deref() == Ok("1"),
         capacity: Arc::new(Semaphore::new(32)),
         backup_slots: Arc::new(Semaphore::new(2)),
         runtime: runtime::Runtime::with_proxies(&env::var("TRUSTED_PROXIES").unwrap_or_default())?,
     };
+    let app = Arc::new(app);
+    runtime::start(&app).await.map_err(|e| e.1)?;
     println!(
-        "Push {} listening on http://{}",
+        "Gateway {} listening on http://{}",
         env!("CARGO_PKG_VERSION"),
         listener.local_addr()?
     );
-    let app = Arc::new(app);
-    runtime::start(&app).await.map_err(|e| e.1)?;
     let stop = app.runtime.stop.clone();
     let draining = stop.clone();
     axum::serve(
@@ -271,7 +336,7 @@ async fn serve() -> std::result::Result<(), Box<dyn std::error::Error>> {
     })
     .await?;
     // Workers and detached synchronous sends hold a receiver until their last
-    // SQLite update. Idle workers and live streams exit on the shutdown signal.
+    // database update. Idle workers and live streams exit on the shutdown signal.
     draining.closed().await;
     Ok(())
 }

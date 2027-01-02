@@ -13,7 +13,7 @@ use tokio::sync::OwnedSemaphorePermit;
 
 const MAX_UPLOAD: usize = 6 * 1024 * 1024;
 const ITERATIONS: u32 = 600_000;
-const FORMAT: &str = "push-config";
+const FORMAT: &str = "gateway-config";
 const CIPHER: &str = "AES-256-GCM";
 const KDF: &str = "PBKDF2-HMAC-SHA256";
 const INVALID: Error = Error(StatusCode::BAD_REQUEST, "备份口令不正确或文件已损坏");

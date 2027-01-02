@@ -12,7 +12,7 @@ pub struct SiteInfo {
 
 // The console rasterizes uploads locally. Only accept small, decodable PNGs, never
 // remote URLs or active markup, since the logo is also embedded on public pages.
-fn validate_logo(logo: &str) -> Result<()> {
+pub(super) fn validate_logo(logo: &str) -> Result<()> {
     if logo.is_empty() {
         return Ok(());
     }
@@ -69,35 +69,38 @@ pub struct Settings<Hours = u32> {
     pub idempotency_hours: Hours,
 }
 
-pub(super) fn read_settings(db: &sql::Connection) -> Result<Settings> {
-    Ok(db.query_row(
-        "SELECT persist,share,base_url,retention_days,rpm,idempotency_hours,share_hours FROM settings WHERE id=1",
-        [],
-        |r| {
-            Ok(Settings {
-                persist: r.get(0)?,
-                share: r.get(1)?,
-                base_url: r.get(2)?,
-                retention_days: r.get(3)?,
-                rpm: r.get(4)?,
-                idempotency_hours: r.get(5)?,
-                share_hours: r.get(6)?,
-            })
-        },
-    )?)
+fn settings_row(row: &Row) -> Result<Settings> {
+    let number = |name: &str| {
+        u32::try_from(row.try_get::<_, i64>(name)?).map_err(|_| internal("无法读取设置中的数值"))
+    };
+    Ok(Settings {
+        persist: row.try_get("persist")?,
+        share: row.try_get("share")?,
+        base_url: row.try_get("base_url")?,
+        retention_days: number("retention_days")?,
+        rpm: number("rpm")?,
+        idempotency_hours: number("idempotency_hours")?,
+        share_hours: number("share_hours")?,
+    })
+}
+
+pub(super) async fn read_settings(db: &Transaction<'_>) -> Result<Settings> {
+    settings_row(
+        &db.query_one("SELECT * FROM settings WHERE id=1", &[])
+            .await?,
+    )
 }
 
 impl Db {
     pub async fn site(&self) -> Result<SiteInfo> {
-        self.run(|db| {
-            Ok(
-                db.query_row("SELECT name,logo FROM site WHERE id=1", [], |r| {
-                    Ok(SiteInfo {
-                        name: r.get(0)?,
-                        logo: r.get(1)?,
-                    })
-                })?,
-            )
+        self.read(async |db| {
+            let row = db
+                .query_one("SELECT name,logo FROM site WHERE id=1", &[])
+                .await?;
+            Ok(SiteInfo {
+                name: row.try_get(0)?,
+                logo: row.try_get(1)?,
+            })
         })
         .await
     }
@@ -111,51 +114,59 @@ impl Db {
             return Err(invalid("网站名称应为 1 至 32 个字符，不能含换行或控制字符"));
         }
         validate_logo(&info.logo)?;
-        self.run(move |db| {
+        self.run(async move |db| {
             db.execute(
-                "UPDATE site SET name=?1,logo=?2 WHERE id=1",
-                params![info.name, info.logo],
-            )?;
+                "UPDATE site SET name=$1,logo=$2 WHERE id=1",
+                &[&info.name, &info.logo],
+            )
+            .await?;
             Ok(info)
         })
         .await
     }
 
     pub async fn login_methods(&self, admin: bool) -> Result<LoginMethods> {
-        self.run(move |db| {
-            Ok(db
-                .query_row(
+        self.read(async move |db| {
+            let Some(row) = db
+                .query_opt(
                     "SELECT token_login,login,user_id,origin FROM github_auth WHERE id=1",
-                    [],
-                    |r| {
-                        Ok(LoginMethods {
-                            github: true,
-                            token_login: r.get(0)?,
-                            login: if admin { Some(r.get(1)?) } else { None },
-                            user_id: if admin {
-                                Some(r.get::<_, i64>(2)?.to_string())
-                            } else {
-                                None
-                            },
-                            origin: if admin { Some(r.get(3)?) } else { None },
-                        })
-                    },
+                    &[],
                 )
-                .optional()?
-                .unwrap_or(LoginMethods {
+                .await?
+            else {
+                return Ok(LoginMethods {
                     github: false,
                     token_login: true,
                     login: None,
                     user_id: None,
                     origin: None,
-                }))
+                });
+            };
+            Ok(LoginMethods {
+                github: true,
+                token_login: row.try_get(0)?,
+                login: if admin { Some(row.try_get(1)?) } else { None },
+                user_id: if admin {
+                    Some(row.try_get::<_, i64>(2)?.to_string())
+                } else {
+                    None
+                },
+                origin: if admin { Some(row.try_get(3)?) } else { None },
+            })
         })
         .await
     }
 
     pub async fn set_token_login(&self, enabled: bool) -> Result<()> {
-        self.run(move |db| {
-            if db.execute("UPDATE github_auth SET token_login=? WHERE id=1", [enabled])? == 0 {
+        self.run(async move |db| {
+            if db
+                .execute(
+                    "UPDATE github_auth SET token_login=$1 WHERE id=1",
+                    &[&enabled],
+                )
+                .await?
+                == 0
+            {
                 return Err(invalid("请先绑定 GitHub 账号"));
             }
             Ok(())
@@ -164,35 +175,42 @@ impl Db {
     }
 
     pub async fn github(&self) -> Result<Option<GithubBinding>> {
-        self.run(|db| {
-            Ok(db.query_row(
+        self.read(async |db| {
+            db.query_opt(
                 "SELECT origin,client_id,client_secret,user_id,login FROM github_auth WHERE id=1",
-                [],
-                |r| Ok(GithubBinding {
-                    origin: r.get(0)?,
-                    client_id: r.get(1)?,
-                    client_secret: r.get(2)?,
-                    user_id: r.get(3)?,
-                    login: r.get(4)?,
-                }),
-            ).optional()?)
+                &[],
+            )
+            .await?
+            .map(|row| {
+                Ok(GithubBinding {
+                    origin: row.try_get(0)?,
+                    client_id: row.try_get(1)?,
+                    client_secret: row.try_get(2)?,
+                    user_id: row.try_get(3)?,
+                    login: row.try_get(4)?,
+                })
+            })
+            .transpose()
         })
         .await
     }
 
     pub async fn bind_github(&self, binding: GithubBinding) -> Result<()> {
-        self.run(move |db| {
-            if db.execute(
-                "INSERT INTO github_auth(id,origin,client_id,client_secret,user_id,login)
-                 VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
-                params![
-                    binding.origin,
-                    binding.client_id,
-                    binding.client_secret,
-                    binding.user_id,
-                    binding.login
-                ],
-            )? == 0
+        self.run(async move |db| {
+            if db
+                .execute(
+                    "INSERT INTO github_auth(id,origin,client_id,client_secret,user_id,login)
+                 VALUES(1,$1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING",
+                    &[
+                        &binding.origin,
+                        &binding.client_id,
+                        &binding.client_secret,
+                        &binding.user_id,
+                        &binding.login,
+                    ],
+                )
+                .await?
+                == 0
             {
                 return Err(Error(StatusCode::CONFLICT, "请先解除现有 GitHub 绑定"));
             }
@@ -202,15 +220,15 @@ impl Db {
     }
 
     pub async fn unbind_github(&self) -> Result<()> {
-        self.run(|db| {
-            db.execute("DELETE FROM github_auth", [])?;
+        self.run(async |db| {
+            db.execute("DELETE FROM github_auth", &[]).await?;
             Ok(())
         })
         .await
     }
 
     pub async fn settings(&self) -> Result<Settings> {
-        self.run(|db| read_settings(db)).await
+        self.read(async |db| read_settings(db).await).await
     }
 
     pub async fn configure(&self, mut cfg: Settings<impl Into<Option<u32>>>) -> Result<Settings> {
@@ -249,59 +267,54 @@ impl Db {
                 "保留天数应为 0 至 3650，每分钟请求上限为 1 至 60000",
             ));
         }
-        self.run(move |db| {
-            let tx = db.transaction()?;
+        self.run(async move |tx| {
             if !cfg.persist {
-                let default =
-                    tx.query_row("SELECT id FROM channels WHERE is_default=1", [], |r| {
-                        r.get(0)
-                    })?;
-                channels::check_default_storage(&tx, &by_id(&tx, default)?)?;
+                let default = tx.query_one("SELECT id FROM channels WHERE is_default", &[]).await?.try_get(0)?;
+                channels::check_default_storage(tx, &by_id(tx, default).await?).await?;
             }
-            if !cfg.share || cfg.base_url != read_settings(&tx)?.base_url {
-                tx.execute("UPDATE messages SET link=NULL,share_expires_at=NULL WHERE link IS NOT NULL OR share_expires_at IS NOT NULL", [])?;
+            if !cfg.share || cfg.base_url != read_settings(tx).await?.base_url {
+                tx.execute("UPDATE messages SET link=NULL,share_expires_at=NULL WHERE link IS NOT NULL OR share_expires_at IS NOT NULL", &[]).await?;
             }
-            tx.execute(
-                "UPDATE settings SET persist=?,share=?,base_url=?,retention_days=?,rpm=?,
-                 idempotency_hours=coalesce(?,idempotency_hours),share_hours=coalesce(?,share_hours)
-                 WHERE id=1",
-                params![
-                    cfg.persist,
-                    cfg.share,
-                    cfg.base_url,
-                    cfg.retention_days,
-                    cfg.rpm,
-                    idempotency_hours,
-                    share_hours
-                ],
-            )?;
-            let saved = read_settings(&tx)?;
-            tx.commit()?;
-            Ok(saved)
+            let saved = tx.query_one(
+                "UPDATE settings SET persist=$1,share=$2,base_url=$3,retention_days=$4,rpm=$5,
+                 idempotency_hours=coalesce($6,idempotency_hours),share_hours=coalesce($7,share_hours)
+                 WHERE id=1 RETURNING *",
+                &[&cfg.persist,&cfg.share,&cfg.base_url,&i64::from(cfg.retention_days),&i64::from(cfg.rpm),
+                    &idempotency_hours.map(i64::from),&share_hours.map(i64::from)],
+            ).await?;
+            settings_row(&saved)
         })
         .await
     }
 
     pub async fn prune(&self) -> Result<usize> {
-        self.run(|db| {
+        self.run(async |db| {
+            monitors::prune(db).await?;
+            let at = now();
             db.execute(
-                "DELETE FROM idempotency WHERE expires_at<=unixepoch() AND NOT EXISTS(
+                "DELETE FROM idempotency WHERE expires_at<=$1 AND NOT EXISTS(
                     SELECT 1 FROM messages WHERE batch=idempotency.batch AND status='pending'
                  )",
-                [],
-            )?;
-            let revoked = db.execute(
-                "UPDATE messages SET link=NULL WHERE link IS NOT NULL AND share_expires_at<=unixepoch()",
-                [],
-            )?;
-            let days = read_settings(db)?.retention_days;
+                &[&at],
+            )
+            .await?;
+            let revoked = db
+                .execute(
+                    "UPDATE messages SET link=NULL WHERE link IS NOT NULL AND share_expires_at<=$1",
+                    &[&at],
+                )
+                .await?;
+            let days = read_settings(db).await?.retention_days;
             if days == 0 {
-                return Ok(revoked);
+                return Ok(revoked as usize);
             }
-            Ok(revoked + db.execute(
-                "DELETE FROM messages WHERE status!='pending' AND created_at<unixepoch()-(?*86400)",
-                [days],
-            )?)
+            let removed = db
+                .execute(
+                    "DELETE FROM messages WHERE status!='pending' AND created_at<$1",
+                    &[&(at - i64::from(days) * 86400)],
+                )
+                .await?;
+            Ok((revoked + removed) as usize)
         })
         .await
     }

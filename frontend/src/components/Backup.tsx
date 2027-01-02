@@ -32,7 +32,7 @@ function download(backup: Envelope) {
   const url = URL.createObjectURL(blob)
   const link = document.createElement("a")
   link.href = url
-  link.download = "push-config-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json"
+  link.download = "gateway-config-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json"
   link.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
@@ -41,11 +41,11 @@ async function readBackup(file: File): Promise<Envelope> {
   if (file.size > 6 * 1024 * 1024) throw new Error("备份文件不能超过 6 MiB")
   try {
     const backup = JSON.parse(await file.text())
-    if (backup?.header?.format !== "push-config" || typeof backup.ciphertext !== "string" ||
+    if (backup?.header?.format !== "gateway-config" || typeof backup.ciphertext !== "string" ||
         Object.keys(backup).some((key) => !["header", "ciphertext"].includes(key))) throw new Error()
     return backup
   } catch {
-    throw new Error("请选择 Push 导出的加密 JSON 备份")
+    throw new Error("请选择 Gateway 导出的加密 JSON 备份")
   }
 }
 

@@ -20,7 +20,7 @@ async fn public_info(site: &Site) -> Value {
 #[tokio::test]
 async fn only_admin_can_change_public_site_and_changes_survive_reopen() {
     let site = Site::new(false).await;
-    let defaults = json!({"name":"Push", "logo":""});
+    let defaults = json!({"name":"Gateway", "logo":""});
     assert_eq!(public_info(&site).await, defaults);
     let image = logo(96);
     let body = json!({"name":" 运维中心 ", "logo":image});
@@ -40,14 +40,15 @@ async fn only_admin_can_change_public_site_and_changes_survive_reopen() {
     let saved = site.call("PUT", "/api/site", body, 200).await;
     assert_eq!(saved, json!({"name":"运维中心","logo":image}));
     assert_eq!(public_info(&site).await, saved);
-    let reopened = store::Db::open(site._data.path().join("push.db"))
-        .await
-        .unwrap();
+    site.call("PUT", "/api/site", defaults.clone(), 200).await;
+    assert_eq!(public_info(&site).await, defaults);
+    site.call("PUT", "/api/site", saved, 200).await;
+    let db = site.db.clone();
+    drop(site);
+    let reopened = db.reopen().await;
     let info = reopened.site().await.unwrap();
     assert_eq!(info.name, "运维中心");
     assert_eq!(info.logo, image);
-    site.call("PUT", "/api/site", defaults.clone(), 200).await;
-    assert_eq!(public_info(&site).await, defaults);
 }
 
 #[tokio::test]
@@ -74,7 +75,7 @@ async fn shared_page_escapes_the_current_site_name_and_uses_its_icon() {
     let site = Site::new(false).await;
     let mut cfg = site.call("GET", "/api/settings", Value::Null, 200).await;
     cfg["share"] = json!(true);
-    cfg["base_url"] = json!("https://push.example.org");
+    cfg["base_url"] = json!("https://gateway.example.org");
     site.call("PUT", "/api/settings", cfg, 200).await;
     let message = site
         .call(
@@ -87,8 +88,14 @@ async fn shared_page_escapes_the_current_site_name_and_uses_its_icon() {
     let path = message["results"][0]["share_url"]
         .as_str()
         .unwrap()
-        .strip_prefix("https://push.example.org")
+        .strip_prefix("https://gateway.example.org")
         .unwrap();
+    let page = site.request("GET", path, "", "", "").await;
+    let html =
+        String::from_utf8(to_bytes(page.into_body(), 32768).await.unwrap().to_vec()).unwrap();
+    assert!(html.contains("<header>Gateway</header>"));
+    assert!(html.contains(r#"<link rel="icon" href="/gateway.svg">"#));
+
     let image = logo(12);
     site.call(
         "PUT",

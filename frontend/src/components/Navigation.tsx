@@ -1,10 +1,11 @@
 import { type CSSProperties, type ReactNode, useEffect } from "react"
 import { Button, Sidebar, useSidebar } from "@cloudflare/kumo"
-import { Clock, Code, Gear, House, List, SignOut, Stack, WebhooksLogo } from "@phosphor-icons/react"
+import { Pulse, Clock, Code, Gear, House, List, SignOut, Stack, WebhooksLogo } from "@phosphor-icons/react"
 import { Brand } from "./Brand"
 
 export const pages = [
   { title: "概览", icon: House, hash: "#overview" },
+  { title: "服务监控", icon: Pulse, hash: "#monitors" },
   { title: "推送通道", icon: Stack, hash: "#channels" },
   { title: "消息记录", icon: Clock, hash: "#messages" },
   { title: "Webhook", icon: WebhooksLogo, hash: "#webhooks" },
@@ -12,7 +13,7 @@ export const pages = [
   { title: "设置", icon: Gear, hash: "#settings" },
 ]
 
-const preference = "push.sidebar"
+const preference = "gateway.sidebar"
 function initialOpen() {
   try {
     return localStorage.getItem(preference) !== "collapsed"

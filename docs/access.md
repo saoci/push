@@ -23,7 +23,7 @@ curl --fail-with-body "$base/push" \
 
 ### 令牌管理接口
 
-需要控制台登录会话和 `X-Push-Client: web` 请求头。应用令牌本身没有管理权限。
+需要控制台登录会话和 `X-Gateway-Client: web` 请求头。应用令牌本身没有管理权限。
 
 | 接口 | 行为 |
 | --- | --- |

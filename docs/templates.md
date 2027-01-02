@@ -46,7 +46,7 @@
     "url": "$link"
   },
   "variables": {
-    "project": "Push",
+    "project": "Gateway",
     "version": "v1.2.0",
     "environment": "测试环境",
     "link": "https://example.org/releases/v1.2.0"

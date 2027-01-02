@@ -1,0 +1,60 @@
+.status-page-row .fields {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 100%;
+  gap: 7px;
+}
+.status-page-row .inline-item > div,
+.status-page-row .inline-item > strong {
+  max-width: 100%;
+}
+.status-page-indicator {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  color: var(--muted);
+}
+.status-page-indicator,
+.status-editor-row .inline-item > :last-child {
+  flex: none;
+}
+#status-page,
+.status-editor-section,
+.status-editor-row {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.status-editor-section {
+  padding-top: 16px;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+}
+.status-editor-row {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  gap: 10px;
+}
+.status-editor-row + .status-editor-row {
+  margin-top: 4px;
+}
+.status-editor-row strong {
+  min-width: 0;
+}
+.status-editor-section .member-picker > :first-child {
+  min-width: 0;
+  overflow: hidden;
+}
+.status-logo img {
+  object-fit: contain;
+}
+.status-logo > button:first-of-type {
+  margin-left: auto;
+}
+@media (max-width: 520px) {
+  .status-editor-section .member-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .status-page-row .actions {
+    justify-content: flex-end;
+  }
+}

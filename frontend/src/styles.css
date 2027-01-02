@@ -17,7 +17,7 @@ body {
     sans-serif;
 }
 body :is(button, input, textarea, select, td, th):where(:not([data-kumo-part="close"])),
-.push-badge {
+.gateway-badge {
   font-size: 14px;
 }
 button:where(:not([data-kumo-part="close"])) {
@@ -187,7 +187,7 @@ aside.console-nav {
 .dot.failed {
   background: #e6382d;
 }
-.push-badge {
+.gateway-badge {
   gap: 6px;
   padding: 3px 9px;
 }

@@ -60,9 +60,15 @@ async fn partial_deletion_preserves_batch_failure_and_erases_the_last_summary() 
     site.call("DELETE", "/api/messages/1", Value::Null, 204)
         .await;
     dispatch::reply(&site, "GET", &status, &key, Value::Null, 404).await;
-    let db = tokio_rusqlite::rusqlite::Connection::open(site._data.path().join("push.db")).unwrap();
-    let n: i64 = db
-        .query_row("SELECT count(*) FROM removed_results", [], |r| r.get(0))
+    let n: i64 = site
+        .db
+        .read(async |db| {
+            Ok(db
+                .query_one("SELECT count(*) FROM removed_results", &[])
+                .await?
+                .try_get(0)?)
+        })
+        .await
         .unwrap();
     assert_eq!(n, 0);
 }
@@ -198,11 +204,11 @@ async fn changing_a_route_or_rotating_a_key_invalidates_old_retries() {
 
 #[tokio::test]
 async fn ambiguous_or_partial_outcomes_are_filterable_and_never_replayed() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = store::Db::open(dir.path().join("test.db")).await.unwrap();
+    let db = store::Db::test().await;
     let hash = auth::digest(PUSH);
-    db.run(move |sql| {
-        sql.execute("INSERT INTO push_token VALUES(1,?)", [hash])?;
+    db.run(async move |sql| {
+        sql.execute("INSERT INTO push_token VALUES(1,$1)", &[&hash])
+            .await?;
         Ok(())
     })
     .await
@@ -242,29 +248,34 @@ async fn ambiguous_or_partial_outcomes_are_filterable_and_never_replayed() {
 }
 
 #[tokio::test]
-async fn v1_history_remains_readable_but_cannot_be_replayed() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("history.db");
+async fn interrupted_dispatch_remains_readable_but_cannot_be_replayed_after_restart() {
+    let mut db = store::Db::test().await;
     let uuid = uuid::Uuid::new_v4().to_string();
-    {
-        let db = tokio_rusqlite::rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(include_str!("../schema.sql")).unwrap();
-        db.execute_batch(include_str!("../store/expand.sql"))
-            .unwrap();
-        db.execute("INSERT INTO push_token VALUES(1,?)", [auth::digest(PUSH)])
-            .unwrap();
-        db.execute(
-            "INSERT INTO messages(channel_id,channel,kind,title,content,status,error,batch,owner_id)
-             VALUES(1,'old','inbox','','before upgrade','failed','old error',?,1)",
-            [&uuid],
-        ).unwrap();
-    }
+    db.run(async |tx| {
+        tx.execute(
+            "INSERT INTO push_token VALUES(1,$1)",
+            &[&auth::digest(PUSH)],
+        )
+        .await?;
+        tx.execute(
+            "INSERT INTO messages(channel_id,channel,kind,title,content,batch,owner_id)
+             VALUES(1,'inbox','inbox','','interrupted',$1,1)",
+            &[&uuid],
+        )
+        .await?;
+        Ok(())
+    })
+    .await
+    .unwrap();
     for _ in 0..2 {
-        let db = store::Db::open(path.clone()).await.unwrap();
+        db = db.reopen().await;
         let scope = || auth::Scope::Global(auth::digest(PUSH));
         let batch = db.status(scope(), uuid.clone()).await.unwrap();
         assert_eq!(batch.items.len(), 1);
-        assert_eq!(batch.items[0].error.as_deref(), Some("old error"));
+        assert_eq!(
+            batch.items[0].error.as_deref(),
+            Some("服务重启，投递结果未知")
+        );
         assert_eq!(batch.items[0].failure_kind.as_deref(), Some("unknown"));
         assert!(matches!(
             db.retry(scope(), uuid.clone()).await,
@@ -448,12 +459,17 @@ async fn admin_and_issuer_share_one_atomic_retry_claim() {
 }
 
 #[tokio::test]
-async fn admin_cannot_retry_a_legacy_failure_without_a_route_guard() {
+async fn admin_cannot_retry_a_failure_without_a_route_guard() {
     let (site, key) = team().await;
     let doc = send(&site, &key).await;
     let uuid = doc["uuid"].as_str().unwrap();
-    let db = tokio_rusqlite::rusqlite::Connection::open(site._data.path().join("push.db")).unwrap();
-    db.execute("UPDATE messages SET route_guard=NULL", [])
+    site.db
+        .run(async |db| {
+            db.execute("UPDATE messages SET route_guard=NULL", &[])
+                .await?;
+            Ok(())
+        })
+        .await
         .unwrap();
     site.call(
         "POST",

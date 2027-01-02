@@ -183,12 +183,17 @@ async fn backup_round_trip_remaps_groups_rotates_keys_and_keeps_delivery_credent
     }
     assert_eq!(channels[0]["is_default"], true);
     assert_eq!(channels[2]["has_token"], false);
+    // A preview rolls back the rows. PostgreSQL sequences can still advance.
+    let destination = channels[2]["id"].as_i64().unwrap();
+    let team = channels[3]["id"].as_i64().unwrap();
+    assert_eq!(channels[2]["name"], "destination");
+    assert_eq!(channels[3]["name"], "team");
     assert_eq!(
         channels[3]["members"],
-        json!([{"id":3,"to":"user-b"},{"id":1,"to":""},{"id":3,"to":"user-a"}])
+        json!([{"id":destination,"to":"user-b"},{"id":1,"to":""},{"id":destination,"to":"user-a"}])
     );
     let hooks = target.call("GET", "/api/webhooks", Value::Null, 200).await;
-    assert_eq!(hooks[1]["channel_id"], 4);
+    assert_eq!(hooks[1]["channel_id"], team);
     assert_eq!(hooks[0]["channel_id"], Value::Null);
     assert!(
         !hooks
@@ -318,8 +323,7 @@ fn snapshot(value: &Value) -> Snapshot {
 
 #[tokio::test]
 async fn invalid_references_and_channel_settings_roll_back_the_whole_merge() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = store::Db::open(dir.path().join("atomic.db")).await.unwrap();
+    let db = store::Db::test().await;
     let valid = json!({
         "inbox_id": 8,
         "channels": [
@@ -419,10 +423,7 @@ async fn backups_can_exceed_normal_api_request_limits_without_changing_push_limi
 
 #[tokio::test]
 async fn a_rule_with_an_unavailable_destination_is_restored_disabled_after_warning() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = store::Db::open(dir.path().join("blocked.db"))
-        .await
-        .unwrap();
+    let db = store::Db::test().await;
     let package = json!({
         "inbox_id":1,
         "channels":[{"id":7,"name":"maintenance","kind":"websocket","enabled":false,

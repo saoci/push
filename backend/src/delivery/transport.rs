@@ -29,6 +29,31 @@ pub async fn client(url: &Url, local: bool) -> Delivery<Client> {
 }
 
 pub(super) async fn checked_client(url: &Url, local: bool, private_only: bool) -> Delivery<Client> {
+    let builder = Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(12));
+    pinned_client(url, local, private_only, builder).await
+}
+
+pub async fn probe_client(
+    url: &Url,
+    local: bool,
+    tls_info: bool,
+    timeout: Duration,
+) -> Delivery<Client> {
+    let builder = Client::builder()
+        .tls_info(tls_info)
+        .connect_timeout(timeout)
+        .timeout(timeout);
+    pinned_client(url, local, false, builder).await
+}
+
+async fn pinned_client(
+    url: &Url,
+    local: bool,
+    private_only: bool,
+    builder: reqwest::ClientBuilder,
+) -> Delivery<Client> {
     let name = host(url);
     let port = url.port_or_known_default().ok_or("端口无效")?;
     let checked = addresses(name, port, local).await?;
@@ -37,13 +62,11 @@ pub(super) async fn checked_client(url: &Url, local: bool, private_only: bool) -
     }
     // Use the exact answers we inspected. Do not consult ambient proxies,
     // follow a redirect or automatically replay the request.
-    Client::builder()
+    builder
         .redirect(redirect::Policy::none())
         .retry(reqwest::retry::never())
         .no_proxy()
         .resolve_to_addrs(name, &checked)
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(12))
         .build()
         .map_err(|_| "无法创建连接".into())
 }
@@ -100,6 +123,11 @@ pub async fn read_for(req: RequestBuilder, json: bool, kind: &str) -> Delivery<V
 }
 
 async fn read_json(resp: &mut reqwest::Response) -> Delivery<Value> {
+    let buf = read_limited(resp, 262144).await?;
+    serde_json::from_slice(&buf).map_err(|_| Failure::Unknown("响应格式异常".into()))
+}
+
+pub async fn read_limited(resp: &mut reqwest::Response, limit: usize) -> Delivery<Vec<u8>> {
     // Responses can contain credentials. Never include raw URLs or bodies in errors.
     let mut buf = Vec::new();
     while let Some(chunk) = resp
@@ -107,12 +135,12 @@ async fn read_json(resp: &mut reqwest::Response) -> Delivery<Value> {
         .await
         .map_err(|_| Failure::Unknown("读取响应失败".into()))?
     {
-        if buf.len() + chunk.len() > 262144 {
+        if buf.len() + chunk.len() > limit {
             return Err(Failure::Unknown("响应过大".into()));
         }
         buf.extend_from_slice(&chunk)
     }
-    serde_json::from_slice(&buf).map_err(|_| Failure::Unknown("响应格式异常".into()))
+    Ok(buf)
 }
 
 #[cfg(test)]

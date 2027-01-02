@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-- `backend/src/main.rs` starts the Rust service and registers Axum routes. Keep handlers in `api/`, channel integrations in `delivery/`, and SQLite operations in `store/`. The database schema lives in `schema.sql`.
+- `backend/src/main.rs` starts the Rust service and registers Axum routes. Keep handlers in `api/`, channel integrations in `delivery/`, and PostgreSQL operations in `store/`. The database schema lives in `schema.sql`.
 - `frontend/src/` contains the React and TypeScript console. Put screens in `pages/`, shared Kumo controls in `components/`, and reusable hooks in `hooks/`. Use `api.ts` for requests and `styles.css` for shared styles.
 - Update `docs/api.md` when changing public endpoints and `README.md` when changing deployment.
 
@@ -25,7 +25,7 @@ Use four-space indentation and rustfmt for Rust. Use `snake_case` for functions 
 
 ## Testing
 
-Run these checks from `backend/`.
+Run these checks from `backend/`. Use a dedicated PostgreSQL test database with schema creation privileges. Tests prefer `TEST_DATABASE_URL` and otherwise use `DATABASE_URL` from the environment or root `.env`.
 
 ```sh
 cargo fmt --check

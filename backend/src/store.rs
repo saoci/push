@@ -1,21 +1,30 @@
 pub mod backup;
 pub mod hooks;
+pub mod monitors;
 pub mod templates;
 pub mod tokens;
 use crate::{Error, Result, internal, invalid};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
-use tokio_rusqlite::{Connection, OptionalExtension, params, rusqlite as sql};
+use tokio_postgres::{Row, Transaction};
+mod postgres;
+pub use postgres::Db;
 
 const MISSING: Error = Error(StatusCode::NOT_FOUND, "通道不存在");
 const DUPLICATE: Error = Error(StatusCode::CONFLICT, "通道名称已存在");
 
-impl From<sql::Error> for Error {
-    fn from(err: sql::Error) -> Self {
-        if err.sqlite_error_code() == Some(sql::ErrorCode::ConstraintViolation) {
-            return DUPLICATE;
+impl From<tokio_postgres::Error> for Error {
+    fn from(err: tokio_postgres::Error) -> Self {
+        if err.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) {
+            return match err.as_db_error().and_then(|e| e.constraint()) {
+                Some("channels_name_key") => DUPLICATE,
+                _ => Error(StatusCode::CONFLICT, "记录已存在"),
+            };
         }
-        eprintln!("SQLite: {err}");
+        if err.code() == Some(&tokio_postgres::error::SqlState::CHARACTER_NOT_IN_REPERTOIRE) {
+            return invalid("文本包含无效字符");
+        }
+        eprintln!("PostgreSQL: {err}");
         internal("数据库操作失败")
     }
 }
@@ -62,40 +71,35 @@ pub struct Counts {
     pub failed: i64,
 }
 
-pub struct Db {
-    connection: Connection,
-    limits: std::sync::Arc<crate::runtime::Limiter<(String, bool)>>,
-}
-
-fn message(row: &sql::Row) -> sql::Result<Message> {
+fn message(row: &Row) -> Result<Message> {
     let mut msg = Message {
-        id: row.get("id")?,
-        channel_id: row.get("channel_id")?,
-        channel: row.get("channel")?,
-        kind: row.get("kind")?,
+        id: row.try_get("id")?,
+        channel_id: row.try_get("channel_id")?,
+        channel: row.try_get("channel")?,
+        kind: row.try_get("kind")?,
         body: Body {
-            title: row.get("title")?,
-            content: row.get("content")?,
-            description: row.get("description")?,
-            render_mode: row.get("render_mode")?,
-            url: row.get("url")?,
-            to: row.get("recipient")?,
+            title: row.try_get("title")?,
+            content: row.try_get("content")?,
+            description: row.try_get("description")?,
+            render_mode: row.try_get("render_mode")?,
+            url: row.try_get("url")?,
+            to: row.try_get("recipient")?,
         },
-        uuid: row.get("batch")?,
-        share_url: row.get("link")?,
-        created_at: row.get("created_at")?,
-        status: if row.get::<_, bool>("queued")? {
+        uuid: row.try_get("batch")?,
+        share_url: row.try_get("link")?,
+        created_at: row.try_get("created_at")?,
+        status: if row.try_get::<_, bool>("queued")? {
             "queued".into()
         } else {
-            row.get("status")?
+            row.try_get("status")?
         },
-        error: row.get("error")?,
-        failure_kind: row.get("failure_kind")?,
-        retry_uuid: row.get("retry_uuid")?,
-        retry_of: row.get("retry_of")?,
-        completed_at: row.get("completed_at")?,
-        duration_ms: row.get("duration_ms")?,
-        share_expires_at: row.get("share_expires_at")?,
+        error: row.try_get("error")?,
+        failure_kind: row.try_get("failure_kind")?,
+        retry_uuid: row.try_get("retry_uuid")?,
+        retry_of: row.try_get("retry_of")?,
+        completed_at: row.try_get("completed_at")?,
+        duration_ms: row.try_get("duration_ms")?,
+        share_expires_at: row.try_get("share_expires_at")?,
         diagnostic: None,
     };
     msg.diagnose();
@@ -114,7 +118,7 @@ impl Message {
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -137,123 +141,76 @@ fn attach_share(m: &mut Message, cfg: &Settings) {
 }
 
 impl Db {
-    pub async fn open(path: std::path::PathBuf) -> tokio_rusqlite::Result<Self> {
-        let db = Connection::open(path).await?;
-        db.call(|db| {
-            db.execute_batch(include_str!("schema.sql"))?;
-            let tx = db.transaction()?;
-            let version = tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
-            if !(0..=5).contains(&version) {
-                return Err(sql::Error::InvalidQuery);
-            }
-            if version == 0 {
-                tx.execute_batch(include_str!("store/expand.sql"))?;
-            }
-            if version < 2 {
-                tx.execute_batch(include_str!("store/outcomes.sql"))?;
-            }
-            if version < 3 {
-                tx.execute_batch(include_str!("store/routing.sql"))?;
-                hooks::preserve_literal_fields(&tx)?;
-            }
-            if version < 4 {
-                tx.execute_batch(include_str!("store/templates.sql"))?;
-                tx.execute_batch(include_str!("store/access.sql"))?;
-            }
-            if version < 5 {
-                tx.execute_batch(include_str!("store/operations.sql"))?;
-            }
-            // Only never-claimed queue items are safe to resume.
-            tx.execute(
-                "UPDATE messages SET status='failed',failure_kind='unknown',completed_at=unixepoch(),error='服务重启，投递结果未知'
-                 WHERE status='pending' AND queued=0",
-                [],
-            )?;
-            tx.commit()
-        })
-        .await?;
-        Ok(Self {
-            connection: db,
-            limits: Default::default(),
-        })
-    }
-
-    // One worker serializes writes without blocking Tokio while SQLite is busy.
-    pub async fn run<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&mut sql::Connection) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        self.connection
-            .call_raw(f)
-            .await
-            .map_err(|_| internal("数据库连接已关闭"))?
-    }
-
     pub async fn stats(&self, edges: Vec<i64>) -> Result<Vec<Counts>> {
-        self.run(move |db| {
-            let mut stmt = db.prepare(
-                "SELECT count(*), count(*) FILTER(WHERE status='success'),
-                 count(*) FILTER(WHERE status='failed')
-                 FROM messages WHERE created_at>=? AND created_at<?",
-            )?;
-            let mut days = Vec::with_capacity(edges.len());
-            for bounds in edges.windows(2) {
-                days.push(stmt.query_row([bounds[0], bounds[1]], |r| {
-                    Ok(Counts {
-                        total: r.get(0)?,
-                        success: r.get(1)?,
-                        failed: r.get(2)?,
-                    })
-                })?);
-            }
-            Ok(days)
+        if edges.len() < 2 {
+            return Ok(vec![]);
+        }
+        self.read(async move |db| {
+            let (starts, ends) = (&edges[..edges.len() - 1], &edges[1..]);
+            db.query(
+                "SELECT count(m.id), count(*) FILTER (WHERE m.status='success'),
+                        count(*) FILTER (WHERE m.status='failed')
+                 FROM unnest($1::bigint[], $2::bigint[]) WITH ORDINALITY AS d(lo,hi,idx)
+                 LEFT JOIN messages m ON m.created_at>=d.lo AND m.created_at<d.hi
+                 GROUP BY d.idx ORDER BY d.idx",
+                &[&starts, &ends],
+            )
+            .await?
+            .iter()
+            .map(|r| {
+                Ok(Counts {
+                    total: r.try_get(0)?,
+                    success: r.try_get(1)?,
+                    failed: r.try_get(2)?,
+                })
+            })
+            .collect()
         })
         .await
     }
-}
 
-impl Db {
     pub async fn detail(&self, id: i64) -> Result<Message> {
-        self.run(move |db| {
-            let mut m = db
-                .query_row("SELECT * FROM messages WHERE id=?", [id], message)
-                .optional()?
+        self.read(async move |db| {
+            let row = db
+                .query_opt("SELECT * FROM messages WHERE id=$1", &[&id])
+                .await?
                 .ok_or(NO_MESSAGE)?;
-            attach_share(&mut m, &settings::read_settings(db)?);
+            let mut m = message(&row)?;
+            attach_share(&mut m, &settings::read_settings(db).await?);
             Ok(m)
         })
         .await
     }
+
     pub async fn shared(&self, link: String) -> Result<Message> {
-        self.run(move |db| {
-            if !settings::read_settings(db)?.share || link.len() != 64 {
-                return Err(NO_MESSAGE);
-            }
-            db.query_row("SELECT * FROM messages WHERE link=? AND (share_expires_at IS NULL OR share_expires_at>unixepoch())", [link], message)
-                .optional()?
-                .ok_or(NO_MESSAGE)
-        })
-        .await
+        self.read(async move |db| {
+            if link.len()!=64 {return Err(NO_MESSAGE);}
+            let row = db.query_opt(
+                "SELECT * FROM messages WHERE link=$1 AND (share_expires_at IS NULL OR share_expires_at>$2)
+                 AND (SELECT share FROM settings WHERE id=1)", &[&link,&now()]
+            ).await?.ok_or(NO_MESSAGE)?;
+            message(&row)
+        }).await
     }
 
     pub async fn share(&self, id: i64, hours: Option<u32>) -> Result<Message> {
         if hours.is_some_and(|hours| hours > 87600) {
             return Err(invalid("分享有效期最多 87600 小时，0 表示长期有效"));
         }
-        self.run(move |db| {
-            let tx = db.transaction()?;
-            let cfg = settings::read_settings(&tx)?;
+        self.run(async move |tx| {
+            let cfg = settings::read_settings(tx).await?;
             if hours.is_some() && (!cfg.persist || !cfg.share) {
                 return Err(invalid("请先启用消息记录与分享"));
             }
-            // claim() reads the current link. A replacement made before claim
-            // would get sent to the remote destination instead of the original.
+            // An unclaimed job must keep its original link until claim().
             if hours.is_some()
-                && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND queued=1)",
-                    [id],
-                    |row| row.get::<_, bool>(0),
-                )?
+                && tx
+                    .query_one(
+                        "SELECT EXISTS(SELECT 1 FROM messages WHERE id=$1 AND queued)",
+                        &[&id],
+                    )
+                    .await?
+                    .try_get::<_, bool>(0)?
             {
                 return Err(Error(
                     StatusCode::CONFLICT,
@@ -264,28 +221,30 @@ impl Db {
             let expires = hours
                 .filter(|&n| n > 0)
                 .map(|n| now() + i64::from(n) * 3600);
-            if tx.execute(
-                "UPDATE messages SET link=?,share_expires_at=? WHERE id=?",
-                params![key, expires, id],
-            )? == 0
-            {
-                return Err(NO_MESSAGE);
-            }
-            let mut m = tx.query_row("SELECT * FROM messages WHERE id=?", [id], message)?;
+            let row = tx
+                .query_opt(
+                    "UPDATE messages SET link=$1,share_expires_at=$2 WHERE id=$3 RETURNING *",
+                    &[&key, &expires, &id],
+                )
+                .await?
+                .ok_or(NO_MESSAGE)?;
+            let mut m = message(&row)?;
             attach_share(&mut m, &cfg);
-            tx.commit()?;
             Ok(m)
         })
         .await
     }
 
     pub async fn delete_messages(&self, id: Option<i64>, days: u32) -> Result<usize> {
-        self.run(move |db| {
-            Ok(db.execute(
-                "DELETE FROM messages WHERE status!='pending' AND (?1 IS NULL OR id=?1)
-                AND (?2=0 OR created_at<unixepoch()-?2*86400)",
-                params![id, days],
-            )?)
+        self.run(async move |db| {
+            let before = (days > 0).then(|| now() - i64::from(days) * 86400);
+            Ok(db
+                .execute(
+                    "DELETE FROM messages WHERE status<>'pending' AND ($1::bigint IS NULL OR id=$1)
+                 AND ($2::bigint IS NULL OR created_at<$2)",
+                    &[&id, &before],
+                )
+                .await? as usize)
         })
         .await
     }

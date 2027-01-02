@@ -423,11 +423,18 @@ async fn custom_webhook_methods_and_credentials_are_write_only_and_survive_edits
     assert_eq!(fields["auth"], json!({"kind":"basic"}));
     assert_eq!(fields["headers"], json!([{"name":"X-API-Key"}]));
     assert_eq!(fields["timeout_seconds"], 4);
-    let stored =
-        tokio_rusqlite::rusqlite::Connection::open(site._data.path().join("push.db")).unwrap();
-    let config: String = stored
-        .query_row("SELECT config FROM channels WHERE id=2", [], |r| r.get(0))
-        .unwrap();
+    async fn stored_config(site: &Site, id: i64) -> String {
+        site.db
+            .read(async |db| {
+                Ok(db
+                    .query_one("SELECT config FROM channels WHERE id=$1", &[&id])
+                    .await?
+                    .try_get(0)?)
+            })
+            .await
+            .unwrap()
+    }
+    let config = stored_config(&site, 2).await;
     let stored_http = serde_json::from_str::<Value>(&config).unwrap();
     assert_eq!(stored_http["http"], request["config"]["http"]);
 
@@ -445,9 +452,7 @@ async fn custom_webhook_methods_and_credentials_are_write_only_and_survive_edits
     hidden(&copies);
     assert_eq!(copies[2]["enabled"], false);
     assert_eq!(copies[2]["config"]["http"], *fields);
-    let copy_config: String = stored
-        .query_row("SELECT config FROM channels WHERE id=3", [], |r| r.get(0))
-        .unwrap();
+    let copy_config = stored_config(&site, 3).await;
     assert_eq!(copy_config, config);
     let changed =
         json!({"name":"backup","kind":"webhook","enabled":true,"secret":format!("{url}/other")});
@@ -528,9 +533,7 @@ async fn custom_webhook_methods_and_credentials_are_write_only_and_survive_edits
     assert_eq!(method, Method::POST);
     assert_eq!(path.path(), "/new");
     assert!(!headers.contains_key("authorization") && !headers.contains_key("x-api-key"));
-    let config: String = stored
-        .query_row("SELECT config FROM channels WHERE id=2", [], |r| r.get(0))
-        .unwrap();
+    let config = stored_config(&site, 2).await;
     hidden(&json!(config));
     assert!(!config.contains("replacement-"));
     hidden(&site.list().await);

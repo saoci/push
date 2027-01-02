@@ -8,13 +8,13 @@ async fn links_are_private_by_default_and_revocation_is_permanent() {
     assert!(first["results"][0]["share_url"].is_null());
     let mut cfg = site.call("GET", "/api/settings", Value::Null, 200).await;
     cfg["share"] = json!(true);
-    cfg["base_url"] = json!("https://push.example.org/");
+    cfg["base_url"] = json!("https://gateway.example.org/");
     site.call("PUT", "/api/settings", cfg.clone(), 200).await;
     let msg = site.call("POST", "/push", text, 200).await;
     let path = msg["results"][0]["share_url"]
         .as_str()
         .unwrap()
-        .strip_prefix("https://push.example.org")
+        .strip_prefix("https://gateway.example.org")
         .unwrap();
     let resp = site.request("GET", path, "", "", "").await;
     assert_eq!(resp.status(), 200);
@@ -74,18 +74,17 @@ async fn stream_requires_an_active_session_and_never_carries_content() {
 
 #[tokio::test]
 async fn retention_and_manual_cleanup_keep_queued_and_active_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = store::Db::open(dir.path().join("test.db")).await.unwrap();
-    db.run(|db| {
+    let db = store::Db::test().await;
+    db.run(async |db| {
         for (status, queued, days) in [
             ("success", false, 40), ("failed", false, 35), ("success", false, 1),
             ("pending", false, 50), ("pending", true, 45),
         ] {
             db.execute(
                 "INSERT INTO messages(channel_id,channel,kind,title,content,created_at,status,queued)
-                 VALUES(1,'inbox','inbox','example','test',unixepoch()-?1*86400,?2,?3)",
-                (days,status,queued)
-            )?;
+                 VALUES(1,'inbox','inbox','example','test',$1,$2,$3)",
+                &[&(store::now() - days * 86400i64), &status,&queued]
+            ).await?;
         }
         Ok(())
     }).await.unwrap();
@@ -106,7 +105,7 @@ async fn retention_and_manual_cleanup_keep_queued_and_active_rows() {
 #[tokio::test]
 async fn share_deadlines_rotations_and_revocation_apply_to_one_message_only() {
     let site = Site::new(false).await;
-    let base = "https://push.example.org";
+    let base = "https://gateway.example.org";
     let route = "/api/messages/1/share";
     site.call("POST", "/push", json!({"content":"first"}), 200)
         .await;
@@ -152,12 +151,17 @@ async fn share_deadlines_rotations_and_revocation_apply_to_one_message_only() {
     assert_ne!(one, two);
     assert_eq!(site.request("GET", one, "", "", "").await.status(), 404);
     assert_eq!(site.request("GET", two, "", "", "").await.status(), 200);
-    let db = tokio_rusqlite::rusqlite::Connection::open(site._data.path().join("push.db")).unwrap();
-    db.execute(
-        "UPDATE messages SET share_expires_at=unixepoch() WHERE id=1",
-        [],
-    )
-    .unwrap();
+    site.db
+        .run(async |db| {
+            db.execute(
+                "UPDATE messages SET share_expires_at=$1 WHERE id=1",
+                &[&store::now()],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     assert_eq!(site.request("GET", two, "", "", "").await.status(), 404);
     assert!(site.list().await["items"][1]["share_url"].is_null());
     let permanent = site.call("PUT", route, json!({"hours":0}), 200).await;
@@ -253,14 +257,23 @@ async fn batch_filters_match_one_recipient_but_report_all_outcomes_and_removed_c
 #[tokio::test]
 async fn statistics_use_completion_timings_and_rank_sanitized_failure_reasons() {
     let site = Site::new(false).await;
-    let db = tokio_rusqlite::rusqlite::Connection::open(site._data.path().join("push.db")).unwrap();
-    db.execute_batch("INSERT INTO messages(channel_id,channel,kind,title,content,created_at,status,error,failure_kind,duration_ms) VALUES
-        (1,'inbox','inbox','','a',1,'success',NULL,NULL,NULL),
-        (2,'old','websocket','','b',2,'failed','offline','rejected',2),
-        (2,'new','websocket','','c',3,'failed','offline','rejected',5),
-        (2,'new','websocket','','d',4,'failed','timeout','unknown',8),
-        (2,'new','websocket','','e',5,'pending',NULL,NULL,NULL),
-        (1,'inbox','inbox','','outside',6,'success',NULL,NULL,100)").unwrap();
+    site.db
+        .run(async |db| {
+            db.batch_execute(
+                "INSERT INTO messages(channel_id,channel,kind,title,content,created_at,
+                    status,error,failure_kind,duration_ms) VALUES
+                 (1,'inbox','inbox','','a',1,'success',NULL,NULL,NULL),
+                 (2,'old','websocket','','b',2,'failed','offline','rejected',2),
+                 (2,'new','websocket','','c',3,'failed','offline','rejected',5),
+                 (2,'new','websocket','','d',4,'failed','timeout','unknown',8),
+                 (2,'new','websocket','','e',5,'pending',NULL,NULL,NULL),
+                 (1,'inbox','inbox','','outside',6,'success',NULL,NULL,100)",
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let url = "/api/stats/channels?from=1&until=6";
     assert_eq!(site.request("GET", url, PUSH, "", "").await.status(), 401);
     let stats = site.call("GET", url, Value::Null, 200).await;
@@ -290,11 +303,10 @@ async fn statistics_use_completion_timings_and_rank_sanitized_failure_reasons() 
 
 #[tokio::test]
 async fn a_rotated_share_is_not_returned_to_an_in_flight_sender() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = store::Db::open(dir.path().join("test.db")).await.unwrap();
+    let db = store::Db::test().await;
     let mut cfg = db.settings().await.unwrap();
     cfg.share = true;
-    cfg.base_url = "https://push.example.org".into();
+    cfg.base_url = "https://gateway.example.org".into();
     db.configure(cfg).await.unwrap();
     let plan = input::Input {
         content: "work".into(),
@@ -321,7 +333,7 @@ async fn legacy_settings_updates_preserve_existing_expiry_limits() {
     let site = Site::new(false).await;
     let mut cfg = site.call("GET", "/api/settings", Value::Null, 200).await;
     cfg["share"] = json!(true);
-    cfg["base_url"] = json!("https://push.example.org");
+    cfg["base_url"] = json!("https://gateway.example.org");
     cfg["share_hours"] = json!(6);
     cfg["idempotency_hours"] = json!(12);
     site.call("PUT", "/api/settings", cfg.clone(), 200).await;
@@ -345,11 +357,10 @@ async fn legacy_settings_updates_preserve_existing_expiry_limits() {
 
 #[tokio::test]
 async fn a_queued_share_can_be_revoked_but_not_replaced_before_claim() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = store::Db::open(dir.path().join("test.db")).await.unwrap();
+    let db = store::Db::test().await;
     let mut cfg = db.settings().await.unwrap();
     cfg.share = true;
-    cfg.base_url = "https://push.example.org".into();
+    cfg.base_url = "https://gateway.example.org".into();
     db.configure(cfg).await.unwrap();
     let plan = input::Input {
         content: "queued".into(),
@@ -385,4 +396,18 @@ async fn a_queued_share_can_be_revoked_but_not_replaced_before_claim() {
             .share_url
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn history_rejects_null_bytes_in_text_filters() {
+    let site = Site::new(false).await;
+    for key in ["q", "batch", "recipient", "error"] {
+        site.call(
+            "GET",
+            &format!("/api/messages?{key}=a%00b"),
+            Value::Null,
+            400,
+        )
+        .await;
+    }
 }

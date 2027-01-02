@@ -1,6 +1,8 @@
 services:
-  push:
-    image: ghcr.io/saoci/push:latest
+  gateway:
+    image: ghcr.io/saoci/gateway:latest
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
     ports:
       - "8976:3000"
     restart: unless-stopped

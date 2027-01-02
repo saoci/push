@@ -20,9 +20,7 @@ check_permissions() {
   pid=$(docker inspect -f '{{.State.Pid}}' "$container")
   sudo awk '/^(Uid|Gid):/ {for (i=2; i<=5; i++) if ($i!=65532) exit 1; n++} END {if(n!=2) exit 1}' "/proc/$pid/status"
   [[ $(sudo stat -c '%u:%g:%a' "$data") == 65532:65532:700 ]]
-  for file in admin.token push.db; do
-    [[ $(sudo stat -c '%u:%g:%a' "$data/$file") == 65532:65532:600 ]]
-  done
+  [[ $(sudo stat -c '%u:%g:%a' "$data/admin.token") == 65532:65532:600 ]]
 }
 url=http://127.0.0.1:8976
 ready() {
@@ -35,13 +33,14 @@ ready() {
   exit 1
 }
 container=$(docker run -d -p 127.0.0.1:8976:3000 --read-only -v "$data:/data" \
+  --network "${POSTGRES_NETWORK:?}" -e "DATABASE_URL=${TEST_DATABASE_URL:?}" \
   "$image")
 ready
 check_permissions
 admin_token=$(docker logs "$container" | sed -n 's/^ADMIN_TOKEN=//p')
 [[ "$admin_token" =~ ^[a-f0-9]{64}$ ]]
 admin() {
-  curl --fail-with-body -sS -b "$cookie" -H 'X-Push-Client: web' \
+  curl --fail-with-body -sS -b "$cookie" -H 'X-Gateway-Client: web' \
     -H 'Content-Type: application/json' "$@"
 }
 curl -fsS -c "$cookie" -X POST -H "Authorization: Bearer $admin_token" "$url/api/session" >/dev/null
@@ -53,6 +52,8 @@ echo "Uncompressed filesystem archive: $bytes bytes" | tee -a "$GITHUB_STEP_SUMM
 (( bytes <= 50000000 ))
 index=$(curl -fsS "$url/")
 [[ "$index" == *'id="root"'* ]]
+[[ "$index" == *'href="/gateway.svg"'* ]]
+[[ $(curl -fsS -o /dev/null -w '%{content_type}' "$url/gateway.svg") == image/svg+xml* ]]
 script=$(sed -n 's/.*src="\(\/assets\/[^"]*\.js\)".*/\1/p' <<< "$index")
 style=$(sed -n 's/.*href="\(\/assets\/[^"]*\.css\)".*/\1/p' <<< "$index")
 [[ -n "$script" && -n "$style" ]]
@@ -63,15 +64,15 @@ curl -fsS -H "Authorization: Bearer $push_token" -d 'content=smoke' "$url/push" 
   | jq -e '.success and .results[0].kind=="inbox"'
 # Simulate a restored directory owned by root, with no access for the service.
 docker stop "$container"
-sudo chown 0:0 "$data" "$data/admin.token" "$data/push.db"
+sudo chown 0:0 "$data" "$data/admin.token"
 sudo chmod 700 "$data"
-sudo chmod 600 "$data/admin.token" "$data/push.db"
+sudo chmod 600 "$data/admin.token"
 docker start "$container"
 ready
 check_permissions
 [[ $(docker logs "$container" | sed -n 's/^ADMIN_TOKEN=//p') == "$admin_token" ]]
 curl -fsS -c "$cookie" -X POST -H "Authorization: Bearer $admin_token" "$url/api/session" >/dev/null
-curl -fsS -b "$cookie" -H 'X-Push-Client: web' "$url/api/messages" \
+curl -fsS -b "$cookie" -H 'X-Gateway-Client: web' "$url/api/messages" \
   | jq -e '.total==1 and .items[0].content=="smoke"'
 
 # Exercise persistent jobs and the channel-bound API without leaving loopback.

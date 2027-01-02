@@ -10,9 +10,8 @@ impl Db {
         name: String,
         local: bool,
     ) -> Result<(Channel, Option<String>)> {
-        self.run(move |db| {
-            let tx = db.transaction()?;
-            let source = by_id(&tx, id)?;
+        self.run(async move |tx| {
+            let source = by_id(tx, id).await?;
             if source.kind == "inbox" {
                 return Err(invalid("不能复制内置通道"));
             }
@@ -32,8 +31,7 @@ impl Db {
                 members: Some(source.members),
                 ..Default::default()
             };
-            let copy = save_channel(&tx, None, edit, local)?;
-            tx.commit()?;
+            let copy = save_channel(tx, None, edit, local).await?;
             Ok((copy, key))
         })
         .await
@@ -49,11 +47,10 @@ impl Db {
         if ids.is_empty() || ids.iter().any(|&id| id <= 0 || !seen.insert(id)) {
             return Err(invalid("请选择通道，不可重复或使用无效编号"));
         }
-        self.run(move |db| {
-            let tx = db.transaction()?;
+        self.run(async move |tx| {
             let mut changed = Vec::new();
             for id in ids {
-                let ch = by_id(&tx, id)?;
+                let ch = by_id(tx, id).await?;
                 if ch.kind == "inbox" {
                     return Err(invalid("不能修改内置通道"));
                 }
@@ -67,16 +64,15 @@ impl Db {
                     enabled,
                     ..Default::default()
                 };
-                save_channel(&tx, Some(id), edit, local)?;
+                save_channel(tx, Some(id), edit, local).await?;
                 changed.push(id);
             }
-            tx.commit()?;
             Ok(changed)
         })
         .await
     }
 
-    // Run the final attach in the same serialized worker as edits so a
+    // Run the final attach under the same transaction lock as edits so a
     // stale HTTP upgrade cannot displace a newer authenticated client.
     pub async fn with_websocket<T: Send + 'static>(
         &self,
@@ -84,20 +80,22 @@ impl Db {
         digest: String,
         accept: impl FnOnce(i64) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.run(move |db| {
-            let mut stmt = db.prepare_cached(
-                "SELECT id,secret FROM channels WHERE kind='websocket' AND enabled=1
-                 AND (?1 IS NULL OR name=?1)",
-            )?;
-            let mut rows = stmt.query([name])?;
+        self.run(async move |db| {
+            let rows = db
+                .query(
+                    "SELECT id,secret FROM channels WHERE kind='websocket' AND enabled
+                 AND ($1::text IS NULL OR name=$1)",
+                    &[&name],
+                )
+                .await?;
             let mut selected = None;
-            while let Some(row) = rows.next()? {
-                let key = crate::auth::digest(&row.get::<_, String>(1)?);
+            for row in rows {
+                let key = crate::auth::digest(row.try_get(1)?);
                 if bool::from(key.as_bytes().ct_eq(digest.as_bytes())) {
                     if selected.is_some() {
                         return Err(crate::auth::DENIED);
                     }
-                    selected = Some(row.get(0)?);
+                    selected = Some(row.try_get(0)?);
                 }
             }
             accept(selected.ok_or(crate::auth::DENIED)?)
@@ -106,12 +104,15 @@ impl Db {
     }
 
     pub async fn websocket_ids(&self) -> Result<Vec<i64>> {
-        self.run(|db| {
-            let mut stmt =
-                db.prepare("SELECT id FROM channels WHERE kind='websocket' ORDER BY id")?;
-            Ok(stmt
-                .query_map([], |r| r.get(0))?
-                .collect::<sql::Result<Vec<_>>>()?)
+        self.read(async |db| {
+            db.query(
+                "SELECT id FROM channels WHERE kind='websocket' ORDER BY id",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|row| Ok(row.try_get(0)?))
+            .collect()
         })
         .await
     }

@@ -253,7 +253,7 @@ export function ChannelFields({ kind, editing }: Props) {
               required
             />
           </div>
-          {field("from", "发件邮箱", "push@example.org")}
+          {field("from", "发件邮箱", "gateway@example.org")}
           {tls !== "plain" && !removeSecret && field("username", "SMTP 账号", "匿名中继可留空", false)}
           {tls === "plain" && (
             <p className="muted">仅允许本机回环地址的无密码中继，并需启用 ALLOW_LOCAL_WEBHOOKS。</p>

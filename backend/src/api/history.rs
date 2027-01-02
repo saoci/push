@@ -58,6 +58,22 @@ pub async fn events(
     headers: HeaderMap,
 ) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
     let changes = app.runtime.events.subscribe();
+    stream_events(app, headers, changes)
+}
+
+pub async fn monitor_events(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
+    let changes = app.runtime.monitor_events.subscribe();
+    stream_events(app, headers, changes)
+}
+
+fn stream_events(
+    app: Shared,
+    headers: HeaderMap,
+    changes: tokio::sync::watch::Receiver<u64>,
+) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
     let shutdown = app.runtime.stop.subscribe();
     let stream = stream::unfold(
         (changes, shutdown, true),

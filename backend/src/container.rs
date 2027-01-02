@@ -31,17 +31,8 @@ fn secure(path: &Path, directory: bool, id: u32) -> io::Result<()> {
 
 fn prepare(dir: &Path, id: u32) -> io::Result<()> {
     secure(dir, true, id)?;
-    for name in [
-        "admin.token",
-        "push.db",
-        "push.db-wal",
-        "push.db-shm",
-        "push.db-journal",
-    ] {
-        secure(&dir.join(name), false, id)
-            .map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))?;
-    }
-    Ok(())
+    secure(&dir.join("admin.token"), false, id)
+        .map_err(|e| io::Error::new(e.kind(), format!("admin.token: {e}")))
 }
 
 pub fn initialize() -> io::Result<()> {

@@ -29,33 +29,35 @@ pub struct Token {
     expired: bool,
 }
 
-fn policy(r: &sql::Row) -> sql::Result<Policy> {
+fn policy(r: &Row) -> Result<Policy> {
     Ok(Policy {
-        name: r.get("name")?,
-        channel_id: r.get("channel_id")?,
-        enabled: r.get("enabled")?,
-        can_send: r.get("can_send")?,
-        can_status: r.get("can_status")?,
-        can_retry: r.get("can_retry")?,
-        expires_at: r.get("expires_at")?,
-        rpm: r.get("rpm")?,
+        name: r.try_get("name")?,
+        channel_id: r.try_get("channel_id")?,
+        enabled: r.try_get("enabled")?,
+        can_send: r.try_get("can_send")?,
+        can_status: r.try_get("can_status")?,
+        can_retry: r.try_get("can_retry")?,
+        expires_at: r.try_get("expires_at")?,
+        rpm: u32::try_from(r.try_get::<_, i64>("rpm")?)
+            .map_err(|_| internal("无法读取令牌频率上限"))?,
     })
 }
 
-pub fn active(db: &sql::Connection, hash: &str) -> Result<Policy> {
-    db.query_row(
-        "SELECT t.* FROM named_tokens t LEFT JOIN channels c ON t.channel_id=c.id
-         WHERE t.hash=? AND t.enabled=1 AND (t.expires_at IS NULL OR t.expires_at>unixepoch())
-         AND (t.channel_id IS NULL OR c.enabled=1)",
-        [hash],
-        policy,
-    )
-    .optional()?
-    .ok_or(auth::DENIED)
+pub async fn active(db: &Transaction<'_>, hash: &str) -> Result<Policy> {
+    let row = db
+        .query_opt(
+            "SELECT t.* FROM named_tokens t LEFT JOIN channels c ON t.channel_id=c.id
+         WHERE t.hash=$1 AND t.enabled AND (t.expires_at IS NULL OR t.expires_at>$2)
+         AND (t.channel_id IS NULL OR c.enabled)",
+            &[&hash, &now()],
+        )
+        .await?
+        .ok_or(auth::DENIED)?;
+    policy(&row)
 }
 
 impl Policy {
-    fn validate(&mut self, db: &sql::Connection, id: Option<i64>) -> Result<()> {
+    async fn validate(&mut self, db: &Transaction<'_>, id: Option<i64>) -> Result<()> {
         self.name = self.name.trim().to_owned();
         if !(1..=48).contains(&self.name.chars().count()) || self.name.chars().any(char::is_control)
         {
@@ -67,33 +69,29 @@ impl Policy {
         if !(1..=60000).contains(&self.rpm) {
             return Err(invalid("令牌每分钟请求上限需为 1 至 60000"));
         }
-        if let Some(expiry) = self.expires_at {
-            let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
-            if expiry <= now || expiry > 253402300799 {
-                return Err(invalid("有效期必须晚于当前时间"));
-            }
+        if self
+            .expires_at
+            .is_some_and(|expiry| expiry <= now() || expiry > 253402300799)
+        {
+            return Err(invalid("有效期必须晚于当前时间"));
         }
         if let Some(channel) = self.channel_id {
-            by_id(db, channel)?;
+            by_id(db, channel).await?;
         }
         if let Some(id) = id {
             let previous: Option<i64> = db
-                .query_row(
-                    "SELECT channel_id FROM named_tokens WHERE id=?",
-                    [id],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .ok_or(MISSING_TOKEN)?;
+                .query_opt("SELECT channel_id FROM named_tokens WHERE id=$1", &[&id])
+                .await?
+                .ok_or(MISSING_TOKEN)?
+                .try_get(0)?;
             if previous != self.channel_id {
                 return Err(invalid("令牌绑定的通道不能更改，请新建令牌"));
             }
         }
-        let duplicate: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM named_tokens WHERE name=? AND id!=?)",
-            params![self.name, id.unwrap_or(-1)],
-            |r| r.get(0),
-        )?;
+        let duplicate: bool = db.query_one(
+            "SELECT EXISTS(SELECT 1 FROM named_tokens WHERE lower(name)=lower($1) AND id IS DISTINCT FROM $2)",
+            &[&self.name, &id],
+        ).await?.try_get(0)?;
         if duplicate {
             return Err(Error(StatusCode::CONFLICT, "令牌名称已存在"));
         }
@@ -107,68 +105,78 @@ fn issue_key() -> Result<String> {
 
 impl Db {
     pub async fn named_tokens(&self) -> Result<Vec<Token>> {
-        self.run(|db| {
-            let mut stmt = db.prepare(
-                "SELECT *,expires_at IS NOT NULL AND expires_at<=unixepoch() AS expired
+        self.read(async |db| {
+            db.query(
+                "SELECT *,expires_at IS NOT NULL AND expires_at<=$1 AS expired
                  FROM named_tokens ORDER BY id DESC",
-            )?;
-            let tokens = stmt
-                .query_map([], |r| {
-                    Ok(Token {
-                        id: r.get("id")?,
-                        policy: policy(r)?,
-                        created_at: r.get("created_at")?,
-                        last_used_at: r.get("last_used_at")?,
-                        rotated_at: r.get("rotated_at")?,
-                        expired: r.get("expired")?,
-                    })
-                })?
-                .collect::<sql::Result<_>>()?;
-            Ok(tokens)
+                &[&now()],
+            )
+            .await?
+            .iter()
+            .map(|r| {
+                Ok(Token {
+                    id: r.try_get("id")?,
+                    policy: policy(r)?,
+                    created_at: r.try_get("created_at")?,
+                    last_used_at: r.try_get("last_used_at")?,
+                    rotated_at: r.try_get("rotated_at")?,
+                    expired: r.try_get("expired")?,
+                })
+            })
+            .collect()
         })
         .await
     }
 
     pub async fn create_token(&self, mut p: Policy) -> Result<(i64, String)> {
-        self.run(move |db| {
-            p.validate(db, None)?;
+        self.run(async move |db| {
+            p.validate(db, None).await?;
             let value = issue_key()?;
-            db.execute(
+            let row = db.query_one(
                 "INSERT INTO named_tokens(name,hash,channel_id,enabled,can_send,can_status,can_retry,expires_at,rpm)
-                 VALUES(?,?,?,?,?,?,?,?,?)",
-                params![p.name, auth::digest(&value), p.channel_id, p.enabled, p.can_send, p.can_status, p.can_retry, p.expires_at, p.rpm],
-            )?;
-            Ok((db.last_insert_rowid(), value))
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+                &[&p.name, &auth::digest(&value), &p.channel_id, &p.enabled, &p.can_send, &p.can_status, &p.can_retry, &p.expires_at, &i64::from(p.rpm)],
+            ).await?;
+            Ok((row.try_get(0)?, value))
         }).await
     }
 
     pub async fn edit_token(&self, id: i64, mut p: Policy) -> Result<()> {
-        self.run(move |db| {
-            p.validate(db, Some(id))?;
+        self.run(async move |db| {
+            p.validate(db, Some(id)).await?;
             db.execute(
-                "UPDATE named_tokens SET name=?,enabled=?,can_send=?,can_status=?,can_retry=?,expires_at=?,rpm=? WHERE id=?",
-                params![p.name, p.enabled, p.can_send, p.can_status, p.can_retry, p.expires_at, p.rpm, id],
-            )?;
+                "UPDATE named_tokens SET name=$1,enabled=$2,can_send=$3,can_status=$4,can_retry=$5,expires_at=$6,rpm=$7 WHERE id=$8",
+                &[&p.name, &p.enabled, &p.can_send, &p.can_status, &p.can_retry, &p.expires_at, &i64::from(p.rpm), &id],
+            ).await?;
             Ok(())
         }).await
     }
 
     pub async fn rotate_token(&self, id: i64) -> Result<String> {
-        self.run(move |db| {
+        self.run(async move |db| {
             let value = issue_key()?;
-            if db.execute(
-                "UPDATE named_tokens SET hash=?,rotated_at=unixepoch(),last_used_at=NULL WHERE id=?",
-                params![auth::digest(&value), id],
-            )? == 0 {
+            if db
+                .execute(
+                    "UPDATE named_tokens SET hash=$1,rotated_at=$2,last_used_at=NULL WHERE id=$3",
+                    &[&auth::digest(&value), &now(), &id],
+                )
+                .await?
+                == 0
+            {
                 return Err(MISSING_TOKEN);
             }
             Ok(value)
-        }).await
+        })
+        .await
     }
 
     pub async fn revoke_token(&self, id: i64) -> Result<()> {
-        self.run(move |db| {
-            if db.execute("DELETE FROM named_tokens WHERE id=?", [id])? == 0 {
+        self.run(async move |db| {
+            if db
+                .execute("DELETE FROM named_tokens WHERE id=$1", &[&id])
+                .await?
+                == 0
+            {
                 return Err(MISSING_TOKEN);
             }
             Ok(())

@@ -35,44 +35,20 @@ pub struct Entry {
     pub hook: Hook,
 }
 
-// Before v3, * and ? always meant literal object keys. Keep that behavior
-// across edits and backup/restore, without relying on SQLite JSON functions.
-pub(super) fn preserve_literal_fields(tx: &sql::Transaction) -> sql::Result<()> {
-    let rows = tx
-        .prepare("SELECT id,fields FROM hooks WHERE instr(fields,'*')>0 OR instr(fields,'?')>0")?
-        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<sql::Result<Vec<_>>>()?;
-    for (id, text) in rows {
-        let mut fields: BTreeMap<String, Value> =
-            serde_json::from_str(&text).map_err(|_| sql::Error::InvalidQuery)?;
-        for field in fields.values_mut() {
-            if let Some(path) = field.as_str()
-                && !path.starts_with('/')
-                && path.contains(['*', '?'])
-            {
-                *field = serde_json::json!({"path":path,"literal":true});
-            }
-        }
-        let text = serde_json::to_string(&fields).map_err(|_| sql::Error::InvalidQuery)?;
-        tx.execute("UPDATE hooks SET fields=? WHERE id=?", params![text, id])?;
-    }
-    Ok(())
-}
-
-pub(super) fn read(r: &sql::Row) -> sql::Result<Entry> {
-    let json_error =
-        |e| sql::Error::FromSqlConversionFailure(0, sql::types::Type::Text, Box::new(e));
+pub(super) fn read(r: &Row) -> Result<Entry> {
+    let json_error = |_| internal("无法读取 Webhook 配置");
     Ok(Entry {
-        id: r.get("id")?,
-        created_at: r.get("created_at")?,
+        id: r.try_get("id")?,
+        created_at: r.try_get("created_at")?,
         unavailable_reason: None,
         hook: Hook {
-            name: r.get("name")?,
-            channel_id: r.get("channel_id")?,
-            revision: r.get("revision")?,
-            enabled: r.get("enabled")?,
-            fields: serde_json::from_str(&r.get::<_, String>("fields")?).map_err(json_error)?,
-            template: serde_json::from_str(&r.get::<_, String>("template")?).map_err(json_error)?,
+            name: r.try_get("name")?,
+            channel_id: r.try_get("channel_id")?,
+            revision: r.try_get("revision")?,
+            enabled: r.try_get("enabled")?,
+            fields: serde_json::from_str(r.try_get::<_, &str>("fields")?).map_err(json_error)?,
+            template: serde_json::from_str(r.try_get::<_, &str>("template")?)
+                .map_err(json_error)?,
         },
     })
 }
@@ -129,14 +105,14 @@ impl Hook {
         Ok(())
     }
 
-    pub(super) fn check_target(&self, db: &sql::Connection, persist: bool) -> Result<()> {
+    pub(super) async fn check_target(&self, db: &Transaction<'_>, persist: bool) -> Result<()> {
         let plan = crate::input::Plan {
             body: Default::default(),
             names: vec![],
             queued: self.template["async"].as_bool().unwrap_or(false),
             idempotency: None,
         };
-        dispatch::resolve(db, self.channel_id, &plan, persist)?;
+        dispatch::resolve(db, self.channel_id, &plan, persist).await?;
         Ok(())
     }
 
@@ -159,17 +135,29 @@ impl Hook {
 
 impl Db {
     pub async fn check_hook(&self, hook: Hook) -> Result<()> {
-        self.run(move |db| hook.check_target(db, settings::read_settings(db)?.persist))
-            .await
+        self.read(async move |db| {
+            hook.check_target(db, settings::read_settings(db).await?.persist)
+                .await
+        })
+        .await
     }
 
     pub async fn hooks(&self) -> Result<Vec<Entry>> {
-        self.run(|db| {
-            let mut stmt = db.prepare("SELECT * FROM hooks ORDER BY id DESC")?;
-            let mut entries = stmt.query_map([], read)?.collect::<sql::Result<Vec<_>>>()?;
-            let persist = settings::read_settings(db)?.persist;
-            for entry in &mut entries {
-                entry.unavailable_reason = entry.hook.check_target(db, persist).err().map(|e| e.1);
+        self.read(async |db| {
+            let rows = db
+                .query("SELECT * FROM hooks ORDER BY id DESC", &[])
+                .await?;
+            let persist = settings::read_settings(db).await?.persist;
+            let mut entries = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let mut entry = read(row)?;
+                entry.unavailable_reason = entry
+                    .hook
+                    .check_target(db, persist)
+                    .await
+                    .err()
+                    .map(|e| e.1);
+                entries.push(entry);
             }
             Ok(entries)
         })
@@ -183,79 +171,65 @@ impl Db {
     ) -> Result<(i64, Option<String>)> {
         hook.name = hook.name.trim().to_owned();
         hook.validate()?;
-        self.run(move |db| {
+        self.run(async move |db| {
             if hook.enabled {
-                hook.check_target(db, settings::read_settings(db)?.persist)?;
+                hook.check_target(db, settings::read_settings(db).await?.persist).await?;
             } else if let Some(channel) = hook.channel_id {
-                by_id(db, channel)?;
+                by_id(db, channel).await?;
             }
             let fields =
                 serde_json::to_string(&hook.fields).map_err(|_| invalid("字段格式错误"))?;
             let template = hook.template.to_string();
-            let duplicate: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM hooks WHERE name=? AND id!=?)",
-                params![hook.name, id.unwrap_or(-1)],
-                |r| r.get(0),
-            )?;
+            let duplicate: bool = db.query_one(
+                "SELECT EXISTS(SELECT 1 FROM hooks WHERE name=$1 AND id IS DISTINCT FROM $2)",
+                &[&hook.name, &id],
+            ).await?.try_get(0)?;
             if duplicate {
                 return Err(Error(StatusCode::CONFLICT, "Webhook 名称已存在"));
             }
             if let Some(id) = id {
                 let n = db.execute(
-                    "UPDATE hooks SET name=?,channel_id=?,enabled=?,fields=?,template=?,revision=revision+1 WHERE id=?",
-                    params![
-                        hook.name,
-                        hook.channel_id,
-                        hook.enabled,
-                        fields,
-                        template,
-                        id
-                    ],
-                )?;
+                    "UPDATE hooks SET name=$1,channel_id=$2,enabled=$3,fields=$4,template=$5,revision=revision+1 WHERE id=$6",
+                    &[&hook.name, &hook.channel_id,&hook.enabled,&fields,&template,&id],
+                ).await?;
                 if n == 0 {
                     return Err(NOT_FOUND);
                 }
                 return Ok((id, None));
             }
             let key = auth::random_key()?;
-            db.execute(
+            let row = db.query_one(
                 "INSERT INTO hooks(name,channel_id,enabled,fields,template,key_hash)
-                 VALUES(?,?,?,?,?,?)",
-                params![
-                    hook.name,
-                    hook.channel_id,
-                    hook.enabled,
-                    fields,
-                    template,
-                    auth::digest(&key)
-                ],
-            )?;
-            Ok((db.last_insert_rowid(), Some(key)))
+                 VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+                &[&hook.name,&hook.channel_id,&hook.enabled,&fields,&template,&auth::digest(&key)],
+            ).await?;
+            Ok((row.try_get(0)?, Some(key)))
         })
         .await
     }
 
     pub async fn hook(&self, key: String) -> Result<Hook> {
-        self.run(move |db| {
+        self.read(async move |db| {
             let record = db
-                .query_row(
-                    "SELECT * FROM hooks WHERE enabled=1 AND key_hash=?",
-                    [auth::digest(&key)],
-                    read,
+                .query_opt(
+                    "SELECT * FROM hooks WHERE enabled AND key_hash=$1",
+                    &[&auth::digest(&key)],
                 )
-                .optional()?
+                .await?
                 .ok_or(NOT_FOUND)?;
-            Ok(record.hook)
+            Ok(read(&record)?.hook)
         })
         .await
     }
     pub async fn rotate_hook(&self, id: i64) -> Result<String> {
-        self.run(move |db| {
+        self.run(async move |db| {
             let key = auth::random_key()?;
-            let n = db.execute(
-                "UPDATE hooks SET key_hash=? WHERE id=?",
-                params![auth::digest(&key), id],
-            )?;
+            let n = db
+                .execute(
+                    "UPDATE hooks SET key_hash=$1 WHERE id=$2",
+                    &[&auth::digest(&key), &id],
+                )
+                .await?;
             if n == 0 {
                 return Err(NOT_FOUND);
             }
@@ -264,8 +238,8 @@ impl Db {
         .await
     }
     pub async fn delete_hook(&self, id: i64) -> Result<()> {
-        self.run(move |db| {
-            if db.execute("DELETE FROM hooks WHERE id=?", [id])? == 0 {
+        self.run(async move |db| {
+            if db.execute("DELETE FROM hooks WHERE id=$1", &[&id]).await? == 0 {
                 return Err(NOT_FOUND);
             }
             Ok(())

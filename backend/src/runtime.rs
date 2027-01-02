@@ -25,6 +25,7 @@ pub struct Runtime {
     pub tokens: delivery::apps::Tokens,
     pub stop: watch::Sender<bool>,
     pub events: watch::Sender<u64>,
+    pub monitor_events: watch::Sender<u64>,
     pub wake: Arc<Notify>,
     pub rpm: AtomicU32,
     trusted_proxies: Vec<IpNet>,
@@ -34,6 +35,7 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             events: watch::channel(0).0,
+            monitor_events: watch::channel(0).0,
             tokens: Default::default(),
             clients: Default::default(),
             stop: watch::channel(false).0,
@@ -45,6 +47,9 @@ impl Default for Runtime {
     }
 }
 impl Runtime {
+    pub fn monitor_changed(&self) {
+        self.monitor_events.send_modify(|v| *v = v.wrapping_add(1));
+    }
     pub fn changed(&self) {
         self.events.send_modify(|v| *v = v.wrapping_add(1));
     }
@@ -155,6 +160,10 @@ pub async fn throttle(State(app): State<Shared>, req: Request, next: Next) -> Re
         || (path == "/api/auth/github" || path == "/api/settings/github") && req.method() == "POST"
     {
         (4, 30)
+    } else if path.starts_with("/heartbeat/") {
+        (5, app.runtime.rpm.load(Ordering::Relaxed))
+    } else if path == "/api/status" || path.starts_with("/api/status/") {
+        (6, 60)
     } else if path == "/push"
         || (path.starts_with("/api/message/") && path.ends_with("/retry"))
         || path.starts_with("/push/")
@@ -194,6 +203,10 @@ pub async fn start(app: &Shared) -> Result<()> {
     let cfg = app.db.settings().await?;
     app.runtime.rpm.store(cfg.rpm, Ordering::Relaxed);
     app.db.prune().await?;
+    app.db
+        .run(async |db| crate::store::monitors::transitions(db).await)
+        .await?;
+    crate::monitor::start(app);
     for _ in 0..4 {
         let weak = Arc::downgrade(app);
         let wake = app.runtime.wake.clone();

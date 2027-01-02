@@ -83,66 +83,103 @@ pub struct Edit {
     pub members: Option<Vec<Member>>,
 }
 
-fn read_channel(row: &sql::Row) -> sql::Result<Channel> {
-    let signing_key: String = row.get("signing_key")?;
+fn read_channel(row: &Row) -> Result<Channel> {
+    let signing_key: String = row.try_get("signing_key")?;
     Ok(Channel {
-        id: row.get("id")?,
-        name: row.get("name")?,
-        kind: row.get("kind")?,
-        secret: row.get("secret")?,
-        target: row.get("target")?,
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        kind: row.try_get("kind")?,
+        secret: row.try_get("secret")?,
+        target: row.try_get("target")?,
         signed: !signing_key.is_empty(),
         signing_key,
-        has_token: row.get::<_, Option<String>>("token_hash")?.is_some(),
-        enabled: row.get("enabled")?,
-        is_default: row.get("is_default")?,
-        note: row.get("note")?,
-        created_at: row.get("created_at")?,
-        config: serde_json::from_str(&row.get::<_, String>("config")?).map_err(|e| {
-            sql::Error::FromSqlConversionFailure(0, sql::types::Type::Text, Box::new(e))
-        })?,
+        has_token: row.try_get::<_, Option<String>>("token_hash")?.is_some(),
+        enabled: row.try_get("enabled")?,
+        is_default: row.try_get("is_default")?,
+        note: row.try_get("note")?,
+        created_at: row.try_get("created_at")?,
+        config: serde_json::from_str(row.try_get("config")?)
+            .map_err(|_| internal("无法读取通道配置"))?,
         members: Vec::new(),
     })
 }
 
-fn with_members(db: &sql::Connection, mut ch: Channel) -> Result<Channel> {
+fn member(row: &Row) -> Result<Member> {
+    Ok(Member {
+        id: row.try_get("member_id")?,
+        to: row.try_get("recipient")?,
+    })
+}
+
+async fn with_members(db: &Transaction<'_>, row: &Row) -> Result<Channel> {
+    let mut ch = read_channel(row)?;
     if ch.kind == "group" {
-        let mut stmt = db.prepare_cached(
-            "SELECT member_id,recipient FROM members WHERE owner_id=? ORDER BY position",
-        )?;
-        ch.members = stmt
-            .query_map([ch.id], |r| {
-                Ok(Member {
-                    id: r.get(0)?,
-                    to: r.get(1)?,
-                })
-            })?
-            .collect::<sql::Result<_>>()?;
+        ch.members = db
+            .query(
+                "SELECT member_id,recipient FROM members WHERE owner_id=$1 ORDER BY position",
+                &[&ch.id],
+            )
+            .await?
+            .iter()
+            .map(member)
+            .collect::<Result<_>>()?;
     }
     Ok(ch)
 }
 
-pub(super) fn by_id(db: &sql::Connection, id: i64) -> Result<Channel> {
-    let ch = db
-        .query_row("SELECT * FROM channels WHERE id=?", [id], read_channel)
-        .optional()?
+pub(super) async fn by_id(db: &Transaction<'_>, id: i64) -> Result<Channel> {
+    let row = db
+        .query_opt("SELECT * FROM channels WHERE id=$1", &[&id])
+        .await?
         .ok_or(MISSING)?;
-    with_members(db, ch)
+    with_members(db, &row).await
 }
 
-pub(super) fn by_name(db: &sql::Connection, name: &str) -> Result<Channel> {
-    let ch = db
-        .query_row("SELECT * FROM channels WHERE name=?", [name], read_channel)
-        .optional()?
+pub(super) async fn by_name(db: &Transaction<'_>, name: &str) -> Result<Channel> {
+    let row = db
+        .query_opt("SELECT * FROM channels WHERE name=$1", &[&name])
+        .await?
         .ok_or(MISSING)?;
-    with_members(db, ch)
+    with_members(db, &row).await
 }
 
-pub(super) fn check_default_storage(db: &sql::Connection, ch: &Channel) -> Result<()> {
-    let mut uses_inbox = ch.kind == "inbox";
-    for member in &ch.members {
-        uses_inbox |= by_id(db, member.id)?.kind == "inbox";
+// Fetch all memberships in a single round trip even on large installations.
+pub(super) async fn list(db: &Transaction<'_>) -> Result<Vec<Channel>> {
+    let mut groups = std::collections::HashMap::<i64, Vec<Member>>::new();
+    for row in db
+        .query(
+            "SELECT owner_id,member_id,recipient FROM members ORDER BY owner_id,position",
+            &[],
+        )
+        .await?
+    {
+        groups
+            .entry(row.try_get("owner_id")?)
+            .or_default()
+            .push(member(&row)?);
     }
+    db.query("SELECT * FROM channels ORDER BY id", &[])
+        .await?
+        .iter()
+        .map(|row| {
+            let mut ch = read_channel(row)?;
+            ch.members = groups.remove(&ch.id).unwrap_or_default();
+            Ok(ch)
+        })
+        .collect()
+}
+
+pub(super) async fn check_default_storage(db: &Transaction<'_>, ch: &Channel) -> Result<()> {
+    let members = ch.members.iter().map(|m| m.id).collect::<Vec<_>>();
+    let uses_inbox = ch.kind == "inbox"
+        || (!members.is_empty()
+            && db
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM channels WHERE id=ANY($1) AND kind='inbox')",
+                    &[&members],
+                )
+                .await?
+                .try_get::<_, bool>(0)?);
     if uses_inbox {
         return Err(invalid(
             "本地收件箱需要保存记录，请先设置不含收件箱的外部默认通道",
@@ -202,7 +239,7 @@ impl Edit {
     }
 }
 
-pub(super) fn validate_members(db: &sql::Connection, ch: &Channel) -> Result<()> {
+async fn validate_members(db: &Transaction<'_>, ch: &Channel) -> Result<()> {
     if ch.kind != "group" {
         if !ch.members.is_empty() {
             return Err(invalid("仅通道群组支持成员"));
@@ -212,10 +249,20 @@ pub(super) fn validate_members(db: &sql::Connection, ch: &Channel) -> Result<()>
     if !(1..=16).contains(&ch.members.len()) {
         return Err(invalid("群组需包含 1 至 16 个投递目标"));
     }
+    let ids = ch.members.iter().map(|m| m.id).collect::<Vec<_>>();
+    let members = db
+        .query("SELECT * FROM channels WHERE id=ANY($1)", &[&ids])
+        .await?
+        .iter()
+        .map(|row| {
+            let member = read_channel(row)?;
+            Ok((member.id, member))
+        })
+        .collect::<Result<std::collections::HashMap<_, _>>>()?;
     let mut recipients = crate::delivery::Recipients::default();
     for m in &ch.members {
-        let member = by_id(db, m.id)?;
-        if member.kind == "group" || !recipients.insert(&member, &m.to)? {
+        let member = members.get(&m.id).ok_or(MISSING)?;
+        if member.kind == "group" || !recipients.insert(member, &m.to)? {
             return Err(invalid(
                 "群组不能嵌套或包含相同的投递目标。自定义 Webhook 需在模板中使用 $to 才能区分接收人",
             ));
@@ -227,165 +274,171 @@ pub(super) fn validate_members(db: &sql::Connection, ch: &Channel) -> Result<()>
     Ok(())
 }
 
-fn editable(db: &sql::Connection, id: i64, edit: &Edit) -> Result<Channel> {
-    let old = by_id(db, id)?;
+async fn editable(db: &Transaction<'_>, id: i64, edit: &Edit) -> Result<Channel> {
+    let old = by_id(db, id).await?;
     if old.kind == "inbox" || old.kind != edit.kind {
         return Err(invalid("不能修改内置通道或变更类型"));
     }
     if !edit.enabled {
-        let required: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM members JOIN channels ON channels.id=owner_id
-             WHERE member_id=? AND is_default=1)",
-            [id],
-            |r| r.get(0),
-        )?;
+        let required: bool = db
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM members JOIN channels ON channels.id=owner_id
+             WHERE member_id=$1 AND is_default)",
+                &[&id],
+            )
+            .await?
+            .try_get(0)?;
         if old.is_default || required {
             return Err(invalid("请先设置其他默认通道"));
         }
     }
-    if in_queue(db, id)? {
+    if in_queue(db, id).await? {
         return Err(invalid("该通道有排队任务，请稍后修改"));
     }
     Ok(old)
 }
 
-pub(super) fn write_channel(tx: &sql::Transaction, id: Option<i64>, ch: &Channel) -> Result<i64> {
+async fn write_channel(tx: &Transaction<'_>, id: Option<i64>, ch: &Channel) -> Result<i64> {
     let config = serde_json::to_string(&ch.config).map_err(|_| invalid("配置格式错误"))?;
     let saved = if let Some(id) = id {
         tx.execute(
-            "UPDATE channels SET name=?,secret=?,target=?,enabled=?,note=?,signing_key=?,
-             config=?,revision=revision+1 WHERE id=?",
-            params![
-                ch.name,
-                ch.secret,
-                ch.target,
-                ch.enabled,
-                ch.note,
-                ch.signing_key,
-                config,
-                id
+            "UPDATE channels SET name=$1,secret=$2,target=$3,enabled=$4,note=$5,signing_key=$6,
+             config=$7,revision=revision+1 WHERE id=$8",
+            &[
+                &ch.name,
+                &ch.secret,
+                &ch.target,
+                &ch.enabled,
+                &ch.note,
+                &ch.signing_key,
+                &config,
+                &id,
             ],
-        )?;
-        tx.execute("DELETE FROM members WHERE owner_id=?", [id])?;
+        )
+        .await?;
+        tx.execute("DELETE FROM members WHERE owner_id=$1", &[&id])
+            .await?;
         id
     } else {
-        tx.execute(
+        tx.query_one(
             "INSERT INTO channels(name,kind,secret,target,enabled,note,signing_key,config,created_at)
-             VALUES(?,?,?,?,?,?,?,?,unixepoch())",
-            params![ch.name,ch.kind,ch.secret,ch.target,ch.enabled,ch.note,ch.signing_key,config]
-        )?;
-        tx.last_insert_rowid()
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+            &[&ch.name,&ch.kind,&ch.secret,&ch.target,&ch.enabled,&ch.note,&ch.signing_key,&config,&now()]
+        ).await?.try_get(0)?
     };
-    for (pos, m) in ch.members.iter().enumerate() {
+    if !ch.members.is_empty() {
+        let ids = ch.members.iter().map(|m| m.id).collect::<Vec<_>>();
+        let recipients = ch.members.iter().map(|m| m.to.as_str()).collect::<Vec<_>>();
         tx.execute(
-            "INSERT INTO members(owner_id,member_id,recipient,position) VALUES(?,?,?,?)",
-            params![saved, m.id, m.to, pos as i64],
-        )?;
+            "INSERT INTO members(owner_id,member_id,recipient,position)
+             SELECT $1,member_id,recipient,ordinality-1
+             FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS m(member_id,recipient,ordinality)",
+            &[&saved, &ids, &recipients],
+        ).await?;
     }
     Ok(saved)
 }
 
-pub(super) fn save_channel(
-    tx: &sql::Transaction,
+pub(super) async fn save_channel(
+    tx: &Transaction<'_>,
     id: Option<i64>,
     edit: Edit,
     local: bool,
 ) -> Result<Channel> {
     let old = match id {
-        Some(id) => editable(tx, id, &edit)?,
+        Some(id) => editable(tx, id, &edit).await?,
         None => Channel::default(),
     };
     let ch = edit.merge(old)?;
-    validate_members(tx, &ch)?;
-    if ch.is_default && !settings::read_settings(tx)?.persist {
-        check_default_storage(tx, &ch)?;
+    validate_members(tx, &ch).await?;
+    if ch.is_default && !settings::read_settings(tx).await?.persist {
+        check_default_storage(tx, &ch).await?;
     }
     crate::delivery::validate(&ch, local)?;
-    let saved = write_channel(tx, id, &ch)?;
+    let saved = write_channel(tx, id, &ch).await?;
     if id.is_some() && ch.kind != "group" {
         // A change to the default recipient or $to template can merge two
         // previously distinct members. Roll back the entire edit on conflict.
-        let mut owners = tx.prepare("SELECT DISTINCT owner_id FROM members WHERE member_id=?")?;
-        for owner in owners.query_map([saved], |row| row.get(0))? {
-            validate_members(tx, &by_id(tx, owner?)?)?;
+        for owner in tx
+            .query(
+                "SELECT DISTINCT owner_id FROM members WHERE member_id=$1",
+                &[&saved],
+            )
+            .await?
+        {
+            validate_members(tx, &by_id(tx, owner.try_get(0)?).await?).await?;
         }
     }
-    by_id(tx, saved)
+    by_id(tx, saved).await
 }
 
 impl Db {
     pub async fn channels(&self) -> Result<Vec<Channel>> {
-        self.run(|db| {
-            let mut stmt = db.prepare("SELECT * FROM channels ORDER BY id")?;
-            stmt.query_map([], read_channel)?
-                .map(|ch| with_members(db, ch?))
-                .collect()
-        })
-        .await
+        self.read(async |db| list(db).await).await
     }
 
     pub async fn save(&self, id: Option<i64>, edit: Edit, local: bool) -> Result<Channel> {
-        self.run(move |db| {
-            let tx = db.transaction()?;
-            let result = save_channel(&tx, id, edit, local)?;
-            tx.commit()?;
-            Ok(result)
-        })
-        .await
+        self.run(async move |tx| save_channel(tx, id, edit, local).await)
+            .await
     }
 
     pub async fn set_default(&self, id: i64) -> Result<()> {
-        self.run(move |db| {
-            let tx = db.transaction()?;
-            let ch = by_id(&tx, id)?;
-            if !ch.enabled
-                || ch
-                    .members
-                    .iter()
-                    .any(|m| !by_id(&tx, m.id).is_ok_and(|c| c.enabled))
-            {
+        self.run(async move |tx| {
+            let mut ch = by_id(tx, id).await?;
+            if !ch.enabled {
                 return Err(invalid("请先启用通道与所有成员"));
             }
-            if !settings::read_settings(&tx)?.persist {
-                check_default_storage(&tx, &ch)?;
+            ch.is_default = true;
+            validate_members(tx, &ch).await?;
+            if !settings::read_settings(tx).await?.persist {
+                check_default_storage(tx, &ch).await?;
             }
-            tx.execute("UPDATE channels SET is_default=0 WHERE is_default=1", [])?;
-            tx.execute("UPDATE channels SET is_default=1 WHERE id=?", [id])?;
-            Ok(tx.commit()?)
+            tx.execute("UPDATE channels SET is_default=false WHERE is_default", &[])
+                .await?;
+            tx.execute("UPDATE channels SET is_default=true WHERE id=$1", &[&id])
+                .await?;
+            Ok(())
         })
         .await
     }
 
     pub async fn delete(&self, id: i64) -> Result<()> {
-        self.run(move |db| {
-            let old = by_id(db, id)?;
+        self.run(async move |db| {
+            let old = by_id(db, id).await?;
             if old.kind == "inbox" || old.is_default {
                 return Err(invalid("不能删除内置通道或默认通道"));
             }
-            if in_queue(db, id)? {
+            if in_queue(db, id).await? {
                 return Err(invalid("该通道有排队任务，请稍后删除"));
             }
-            let referenced: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM members WHERE member_id=?1
-                 UNION ALL SELECT 1 FROM hooks WHERE channel_id=?1)",
-                [id],
-                |r| r.get(0),
-            )?;
+            let referenced: bool = db
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM members WHERE member_id=$1
+                 UNION ALL SELECT 1 FROM hooks WHERE channel_id=$1
+                 UNION ALL SELECT 1 FROM monitors WHERE channel_id=$1)",
+                    &[&id],
+                )
+                .await?
+                .try_get(0)?;
             if referenced {
-                return Err(invalid("请先解除群组或 Webhook 对该通道的引用"));
+                return Err(invalid("请先解除群组、Webhook 或服务监控对该通道的引用"));
             }
-            db.execute("DELETE FROM channels WHERE id=?", [id])?;
+            db.execute("DELETE FROM channels WHERE id=$1", &[&id])
+                .await?;
             Ok(())
         })
         .await
     }
 
     pub async fn token(&self, id: i64, hash: Option<String>) -> Result<()> {
-        self.run(move |db| {
-            if db.execute(
-                "UPDATE channels SET token_hash=? WHERE id=?",
-                params![hash, id],
-            )? == 0
+        self.run(async move |db| {
+            if db
+                .execute(
+                    "UPDATE channels SET token_hash=$1 WHERE id=$2",
+                    &[&hash, &id],
+                )
+                .await?
+                == 0
             {
                 return Err(MISSING);
             }
@@ -395,10 +448,12 @@ impl Db {
     }
 }
 
-fn in_queue(db: &sql::Connection, id: i64) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM messages WHERE queued=1 AND (channel_id=?1 OR owner_id=?1))",
-        [id],
-        |r| r.get(0),
-    )?)
+async fn in_queue(db: &Transaction<'_>, id: i64) -> Result<bool> {
+    Ok(db
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE queued AND (channel_id=$1 OR owner_id=$1))",
+            &[&id],
+        )
+        .await?
+        .try_get(0)?)
 }

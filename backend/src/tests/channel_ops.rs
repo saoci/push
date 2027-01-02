@@ -90,8 +90,7 @@ async fn channel_copy_keeps_private_configuration_and_resets_default_and_tokens(
 
 #[tokio::test]
 async fn copied_bot_keeps_signing_key_but_serialization_does_not() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = store::Db::open(dir.path().join("push.db")).await.unwrap();
+    let db = store::Db::test().await;
     let source=db.save(None,serde_json::from_value(json!({
         "kind":"dingtalk","name":"bot","enabled":true,"secret":"https://oapi.dingtalk.com/robot/send?access_token=private",
         "signing_key":"private-signature","note":"production"
@@ -109,8 +108,7 @@ async fn copied_bot_keeps_signing_key_but_serialization_does_not() {
 
 #[tokio::test]
 async fn bulk_toggle_rolls_back_on_invalid_members_default_dependencies_and_queue() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = store::Db::open(dir.path().join("push.db")).await.unwrap();
+    let db = store::Db::test().await;
     for raw in [
         socket("desk"),
         socket("phone"),

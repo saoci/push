@@ -61,7 +61,7 @@ function sample(kind: Example) {
     case "hook":
       path = "/webhook/$HOOK_KEY"
       auth = ""
-      payload = { repository: { name: "Push" }, release: { tag_name: "v0.3.0" } }
+      payload = { repository: { name: "Gateway" }, release: { tag_name: "v0.3.0" } }
       note =
         "在 Webhook 页面选择 GitHub 版本发布，指定固定通道或跟随默认通道。将 HOOK_KEY 设为所生成地址的最后一段。"
       break

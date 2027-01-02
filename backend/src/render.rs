@@ -55,7 +55,7 @@ pub fn content(body: &Body) -> String {
 pub fn page(body: &Body, site: &crate::store::SiteInfo) -> String {
     let name = escape(&site.name);
     let logo = if site.logo.is_empty() {
-        "/push.svg"
+        "/gateway.svg"
     } else {
         &site.logo
     };

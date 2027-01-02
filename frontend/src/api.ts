@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 export type Kind =
   | "inbox"
@@ -167,25 +167,27 @@ export class UnconfirmedRequest extends Error {}
 interface RequestOptions {
   token?: string
   idempotencyKey?: string
+  signal?: AbortSignal
 }
 
 export async function api<T>(
   path: string,
   method = "GET",
   data?: unknown,
-  { token, idempotencyKey }: RequestOptions = {},
+  { token, idempotencyKey, signal }: RequestOptions = {},
 ): Promise<T> {
-  const headers = new Headers({ "X-Push-Client": "web" })
+  const headers = new Headers({ "X-Gateway-Client": "web" })
   if (data !== undefined) headers.set("Content-Type", "application/json")
   if (token) headers.set("Authorization", "Bearer " + token)
   if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey)
   const response = await fetch("/api/" + path, {
     method,
     headers,
+    signal,
     body: JSON.stringify(data),
     cache: "no-store",
   }).catch(() => {
-    throw new UnconfirmedRequest("无法连接到 Push，请检查服务状态")
+    throw new UnconfirmedRequest("无法连接到 Gateway，请检查服务状态")
   })
   if (response.status === 204 && path !== "send") return undefined as T
   if (response.status === 401 && path !== "session") window.dispatchEvent(new Event("session-ended"))
@@ -208,29 +210,56 @@ export async function api<T>(
   return json as T
 }
 
-export function useRemote<T>(path: string, revision: number) {
+interface PendingRead {
+  dirty: boolean
+  controller?: AbortController
+}
+
+export function useRemote<T>(path: string, revision: number, feed?: number) {
   const [snapshot, setSnapshot] = useState<{ path: string; data: T }>()
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(true)
-  useEffect(() => {
-    let active = true
-    setLoading(true)
-    api<T>(path)
-      .then((result) => {
-        if (!active) return
-        setSnapshot({ path, data: result })
-        setError("")
-      })
-      .catch((err) => {
-        if (active) setError(reason(err))
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => {
-      active = false
-    }
+  const pending = useRef<PendingRead | null>(null)
+  // Navigation and explicit refreshes supersede any pre-change response.
+  useEffect(() => () => {
+    pending.current?.controller?.abort()
+    pending.current = null
   }, [path, revision])
+
+  useEffect(() => {
+    // While a read is running, coalesce live events into one follow-up.
+    // Always surface the completed read, even when events outpace responses.
+    if (pending.current) {
+      pending.current.dirty = true
+      return
+    }
+    const request: PendingRead = { dirty: false }
+    pending.current = request
+    async function load() {
+      setLoading(true)
+      do {
+        request.dirty = false
+        // A stalled live read must eventually release the queued refresh.
+        const controller = feed === undefined ? undefined : new AbortController()
+        request.controller = controller
+        const timer = controller && window.setTimeout(() => controller.abort(), 30000)
+        try {
+          const data = await api<T>(path, "GET", undefined, { signal: controller?.signal })
+          if (pending.current !== request) return
+          setSnapshot({ path, data })
+          setError("")
+        } catch (err) {
+          if (pending.current !== request) return
+          setError(controller?.signal.aborted ? "读取超时，请重试" : reason(err))
+        } finally {
+          window.clearTimeout(timer)
+        }
+        setLoading(false)
+      } while (request.dirty)
+      pending.current = null
+    }
+    void load()
+  }, [path, revision, feed])
   return {
     data: snapshot?.path === path ? snapshot.data : undefined,
     error,

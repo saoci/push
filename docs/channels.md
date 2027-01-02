@@ -1,6 +1,6 @@
 # 通道管理与客户端连接
 
-在控制台进入「推送通道」。下列管理接口都需要有效的 `push_sid` 会话和请求头 `X-Push-Client: web`。POST 与 PUT 接受 JSON 请求体。推送令牌和 WebSocket 连接密钥没有通道管理权限。
+在控制台进入「推送通道」。下列管理接口都需要有效的 `gateway_sid` 会话和请求头 `X-Gateway-Client: web`。POST 与 PUT 接受 JSON 请求体。推送令牌和 WebSocket 连接密钥没有通道管理权限。
 
 ## 复制通道
 

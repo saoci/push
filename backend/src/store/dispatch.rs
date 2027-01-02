@@ -20,28 +20,30 @@ pub struct Batch {
     pub replay: Option<Vec<Message>>,
 }
 
-pub(super) fn resolve(
-    db: &sql::Connection,
+pub(super) async fn resolve(
+    db: &Transaction<'_>,
     channel_id: Option<i64>,
     plan: &Plan,
     persist: bool,
 ) -> Result<Vec<(Channel, String, i64)>> {
     let requested = if let Some(id) = channel_id {
-        let ch = by_id(db, id)?;
+        let ch = by_id(db, id).await?;
         if !plan.names.is_empty() && (plan.names.len() != 1 || plan.names[0] != ch.name) {
             return Err(DENIED);
         }
         vec![ch]
     } else if plan.names.is_empty() {
-        let default = db.query_row("SELECT id FROM channels WHERE is_default=1", [], |r| {
-            r.get(0)
-        })?;
-        vec![by_id(db, default)?]
+        let default = db
+            .query_one("SELECT id FROM channels WHERE is_default", &[])
+            .await?
+            .try_get(0)?;
+        vec![by_id(db, default).await?]
     } else {
-        plan.names
-            .iter()
-            .map(|n| by_name(db, n))
-            .collect::<Result<Vec<_>>>()?
+        let mut channels = Vec::with_capacity(plan.names.len());
+        for name in &plan.names {
+            channels.push(by_name(db, name).await?);
+        }
+        channels
     };
     let mut jobs = Vec::new();
     let mut seen = delivery::Recipients::default();
@@ -74,7 +76,7 @@ pub(super) fn resolve(
                 } else {
                     targets[i].to_string()
                 };
-                add(by_id(db, m.id)?, to, id)?;
+                add(by_id(db, m.id).await?, to, id)?;
             }
         } else {
             add(ch, plan.body.to.clone(), id)?;
@@ -89,24 +91,25 @@ pub(super) fn resolve(
     Ok(jobs)
 }
 
-fn check_queue(tx: &sql::Transaction, count: usize) -> Result<()> {
-    let waiting: i64 = tx.query_row("SELECT count(*) FROM messages WHERE queued=1", [], |r| {
-        r.get(0)
-    })?;
+async fn check_queue(tx: &Transaction<'_>, count: usize) -> Result<()> {
+    let waiting: i64 = tx
+        .query_one("SELECT count(*) FROM messages WHERE queued", &[])
+        .await?
+        .try_get(0)?;
     if waiting + count as i64 > 1024 {
         return Err(Error(StatusCode::TOO_MANY_REQUESTS, "队列已满，请稍后重试"));
     }
     Ok(())
 }
 
-fn admission(
-    tx: &sql::Transaction,
+async fn admission(
+    tx: &Transaction<'_>,
     queued: bool,
     count: usize,
     capacity: Arc<Semaphore>,
 ) -> Result<Option<OwnedSemaphorePermit>> {
     if queued {
-        check_queue(tx, count)?;
+        check_queue(tx, count).await?;
         Ok(None)
     } else {
         let permits = capacity
@@ -116,81 +119,89 @@ fn admission(
     }
 }
 
-fn insert_message(
-    tx: &sql::Transaction,
+async fn insert_message(
+    tx: &Transaction<'_>,
     msg: &Message,
     owner: i64,
     link: Option<&str>,
     scope: &Scope,
 ) -> Result<i64> {
-    tx.execute(
+    let guards = retry_guards(tx, scope, &msg.uuid, msg.channel_id, owner).await?;
+    let row = tx.query_one(
         "INSERT INTO messages(
             channel_id,channel,kind,title,content,description,render_mode,url,
             recipient,batch,owner_id,link,queued,created_at,retry_guard,issuer_hash,route_guard,share_expires_at
-         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        params![
-            msg.channel_id,
-            msg.channel,
-            msg.kind,
-            msg.title,
-            msg.content,
-            msg.description,
-            msg.render_mode,
-            msg.url,
-            msg.to,
-            msg.uuid,
-            owner,
-            link,
-            msg.status == "queued",
-            msg.created_at,
-            retry_guard(tx, scope, &msg.uuid, msg.channel_id, owner)?,
-            scope.issuer(),
-            retry_guard(tx, &Scope::All, &msg.uuid, msg.channel_id, owner)?,
-            msg.share_expires_at,
+         ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+         RETURNING id",
+        &[
+            &msg.channel_id,
+            &msg.channel,
+            &msg.kind,
+            &msg.title,
+            &msg.content,
+            &msg.description,
+            &msg.render_mode,
+            &msg.url,
+            &msg.to,
+            &msg.uuid,
+            &owner,
+            &link,
+            &(msg.status == "queued"),
+            &msg.created_at,
+            &guards.0,
+            &scope.issuer(),
+            &guards.1,
+            &msg.share_expires_at,
         ],
-    )?;
-    Ok(tx.last_insert_rowid())
+    ).await?;
+    Ok(row.try_get(0)?)
 }
 
 // Bind retries to the issuing token and both route versions. Changing a
 // group, credentials or the default recipient must never retarget old data.
-fn retry_guard(
-    db: &sql::Connection,
+async fn retry_guards(
+    db: &Transaction<'_>,
     scope: &Scope,
     batch: &str,
     channel: i64,
     owner: i64,
-) -> Result<Option<String>> {
-    let key: &str = match scope {
-        Scope::All => "admin",
-        Scope::Global(hash) | Scope::Channel(hash) | Scope::Named(hash) => hash,
-        _ => return Ok(None),
-    };
+) -> Result<(Option<String>, String)> {
     let revisions = db
-        .query_row(
-            "SELECT c.revision,o.revision FROM channels c, channels o WHERE c.id=? AND o.id=?",
-            [channel, owner],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        .query_opt(
+            "SELECT c.revision,o.revision FROM channels c, channels o WHERE c.id=$1 AND o.id=$2",
+            &[&channel, &owner],
         )
-        .optional()?
+        .await?
         .ok_or(Error(StatusCode::CONFLICT, "原通道已删除，无法重试"))?;
-    Ok(Some(crate::auth::digest(&format!(
-        "{key}:{batch}:{channel}:{owner}:{}:{}",
-        revisions.0, revisions.1
-    ))))
+    let channel_rev: i64 = revisions.try_get(0)?;
+    let owner_rev: i64 = revisions.try_get(1)?;
+    let guard = |key: &str| {
+        auth::digest(&format!(
+            "{key}:{batch}:{channel}:{owner}:{channel_rev}:{owner_rev}"
+        ))
+    };
+    let admin = guard("admin");
+    let issuer = match scope {
+        Scope::All => Some(admin.clone()),
+        Scope::Global(hash) | Scope::Channel(hash) | Scope::Named(hash) => Some(guard(hash)),
+        _ => None,
+    };
+    Ok((issuer, admin))
 }
 
 // The console and token APIs use independent proofs for the same route.
 // Check both the destination channel and its group before enqueueing.
-fn checked_target(
-    db: &sql::Connection,
+async fn checked_target(
+    db: &Transaction<'_>,
     scope: &Scope,
     m: &Message,
     owner: i64,
     guard: Option<&str>,
 ) -> Result<Channel> {
-    if guard.is_none() || guard != retry_guard(db, scope, &m.uuid, m.channel_id, owner)?.as_deref()
-    {
+    let expected = retry_guards(db, scope, &m.uuid, m.channel_id, owner)
+        .await?
+        .0;
+    if guard.is_none() || guard != expected.as_deref() {
         let reason = if matches!(scope, Scope::All) {
             "原通道或群组已变更，或旧记录缺少配置版本，无法安全重试"
         } else {
@@ -198,15 +209,15 @@ fn checked_target(
         };
         return Err(Error(StatusCode::CONFLICT, reason));
     }
-    let ch = by_id(db, m.channel_id)?;
-    if !ch.enabled || (owner != ch.id && !by_id(db, owner)?.enabled) {
+    let ch = by_id(db, m.channel_id).await?;
+    if !ch.enabled || (owner != ch.id && !by_id(db, owner).await?.enabled) {
         return Err(Error(StatusCode::CONFLICT, "原通道已停用"));
     }
     Ok(ch)
 }
 
-fn create_batch(
-    tx: &sql::Transaction,
+async fn create_batch(
+    tx: &Transaction<'_>,
     scope: &Scope,
     grant: Grant,
     cfg: &Settings,
@@ -215,7 +226,7 @@ fn create_batch(
     permits: Option<OwnedSemaphorePermit>,
 ) -> Result<Batch> {
     let uuid = uuid::Uuid::new_v4().to_string();
-    let created_at = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+    let created_at = now();
     let mut jobs = Vec::with_capacity(targets.len());
     for (channel, body, owner) in targets {
         let link = (cfg.share && cfg.persist)
@@ -238,7 +249,7 @@ fn create_batch(
             ..Default::default()
         };
         if cfg.persist {
-            message.id = insert_message(tx, &message, owner, link.as_deref(), scope)?;
+            message.id = insert_message(tx, &message, owner, link.as_deref(), scope).await?;
         }
         jobs.push(Job { channel, message });
     }
@@ -282,34 +293,37 @@ impl Idempotency {
         }))
     }
 
-    fn lookup(&self, db: &sql::Connection) -> Result<Option<(String, Vec<Message>)>> {
+    async fn lookup(&self, db: &Transaction<'_>) -> Result<Option<(String, Vec<Message>)>> {
         // Do not expire the reservation while any delivery is still in flight.
         db.execute(
-            "DELETE FROM idempotency WHERE key_hash=? AND expires_at<=unixepoch()
+            "DELETE FROM idempotency WHERE key_hash=$1 AND expires_at<=$2
              AND NOT EXISTS(SELECT 1 FROM messages WHERE batch=idempotency.batch AND status='pending')",
-            [&self.key_hash],
-        )?;
-        let old: Option<(String, String)> = db
-            .query_row(
-                "SELECT batch,fingerprint FROM idempotency WHERE key_hash=?",
-                [&self.key_hash],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+            &[&self.key_hash, &now()],
+        ).await?;
+        let Some(old) = db
+            .query_opt(
+                "SELECT batch,fingerprint FROM idempotency WHERE key_hash=$1",
+                &[&self.key_hash],
             )
-            .optional()?;
-        let Some((uuid, fingerprint)) = old else {
+            .await?
+        else {
             return Ok(None);
         };
-        if fingerprint != self.fingerprint {
+        let uuid: String = old.try_get(0)?;
+        if old.try_get::<_, &str>(1)? != self.fingerprint {
             return Err(Error(StatusCode::CONFLICT, "该幂等键已用于不同请求"));
         }
         let mut items = db
-            .prepare(
-                "SELECT * FROM messages WHERE batch=?1 AND NOT EXISTS(
-                 SELECT 1 FROM removed_results WHERE batch=?1
+            .query(
+                "SELECT * FROM messages WHERE batch=$1 AND NOT EXISTS(
+                 SELECT 1 FROM removed_results WHERE batch=$1
              ) ORDER BY id",
-            )?
-            .query_map([&uuid], message)?
-            .collect::<sql::Result<Vec<_>>>()?;
+                &[&uuid],
+            )
+            .await?
+            .iter()
+            .map(message)
+            .collect::<Result<Vec<_>>>()?;
         for m in &mut items {
             // Never return raw link keys or expose new, admin-regenerated links.
             m.share_url = None;
@@ -318,15 +332,51 @@ impl Idempotency {
         Ok(Some((uuid, items)))
     }
 
-    fn save(self, db: &sql::Connection, uuid: &str, hours: u32) -> Result<()> {
+    async fn save(self, db: &Transaction<'_>, uuid: &str, hours: u32) -> Result<()> {
         db.execute(
             "INSERT INTO idempotency(key_hash,fingerprint,batch,expires_at)
-             VALUES(?,?,?,unixepoch()+?*3600)",
-            params![self.key_hash, self.fingerprint, uuid, hours],
-        )?;
+             VALUES($1,$2,$3,$4)",
+            &[
+                &self.key_hash,
+                &self.fingerprint,
+                &uuid,
+                &(now() + i64::from(hours) * 3600),
+            ],
+        )
+        .await?;
         Ok(())
     }
 }
+
+pub(super) async fn reserve_targets(
+    tx: &Transaction<'_>,
+    scope: &Scope,
+    grant: Grant,
+    cfg: &Settings,
+    plan: Plan,
+    capacity: Arc<Semaphore>,
+) -> Result<Batch> {
+    let targets = resolve(tx, grant.channel_id, &plan, cfg.persist).await?;
+    let permits = admission(tx, plan.queued, targets.len(), capacity).await?;
+    let targets = targets
+        .into_iter()
+        .map(|(ch, to, owner)| {
+            (
+                ch,
+                Body {
+                    to,
+                    ..plan.body.clone()
+                },
+                owner,
+            )
+        })
+        .collect();
+    create_batch(tx, scope, grant, cfg, targets, plan.queued, permits).await
+}
+
+const BATCH_QUERY: &str = "SELECT * FROM messages WHERE batch=$1
+     AND ($2::bigint IS NULL OR owner_id=$2)
+     AND ($3::text IS NULL OR issuer_hash=$3) ORDER BY id";
 
 impl Db {
     pub async fn reserve(
@@ -337,16 +387,14 @@ impl Db {
     ) -> Result<Batch> {
         let limits = self.limits.clone();
         let idempotency = Idempotency::from_plan(&scope, &plan)?;
-        self.run(move |db| {
-            let tx = db.transaction()?;
-            let cfg = settings::read_settings(&tx)?;
-            let grant = scope.grant(&tx, Action::Send, &limits, cfg.rpm)?;
+        self.run(async move |tx| {
+            let cfg = settings::read_settings(tx).await?;
+            let grant = scope.grant(tx, Action::Send, &limits, cfg.rpm).await?;
             if grant.private && !plan.body.to.is_empty() {
                 return Err(Error(StatusCode::FORBIDDEN, "通道令牌仅能向预设接收人发送"));
             }
             if let Some(key) = &idempotency {
-                if let Some((uuid, items)) = key.lookup(&tx)? {
-                    tx.commit()?;
+                if let Some((uuid, items)) = key.lookup(tx).await? {
                     return Ok(Batch {
                         jobs: Vec::new(),
                         uuid,
@@ -359,26 +407,10 @@ impl Db {
                     return Err(invalid("使用 Idempotency-Key 需要开启消息记录"));
                 }
             }
-            let targets = resolve(&tx, grant.channel_id, &plan, cfg.persist)?;
-            let permits = admission(&tx, plan.queued, targets.len(), capacity)?;
-            let targets = targets
-                .into_iter()
-                .map(|(ch, to, owner)| {
-                    (
-                        ch,
-                        Body {
-                            to,
-                            ..plan.body.clone()
-                        },
-                        owner,
-                    )
-                })
-                .collect();
-            let batch = create_batch(&tx, &scope, grant, &cfg, targets, plan.queued, permits)?;
+            let batch = reserve_targets(tx, &scope, grant, &cfg, plan, capacity).await?;
             if let Some(key) = idempotency {
-                key.save(&tx, &batch.uuid, cfg.idempotency_hours)?;
+                key.save(tx, &batch.uuid, cfg.idempotency_hours).await?;
             }
-            tx.commit()?;
             Ok(batch)
         })
         .await
@@ -387,21 +419,21 @@ impl Db {
     // Claim one row before any network I/O. A crash after this point leaves an
     // uncertain delivery, which startup records as failed instead of duplicating it.
     pub async fn claim(&self) -> Result<Option<Job>> {
-        self.run(|db| {
-            let tx = db.transaction()?;
-            let row = tx
-                .query_row(
-                    "SELECT * FROM messages WHERE queued=1 ORDER BY id LIMIT 1",
-                    [],
-                    message,
+        self.run(async |tx| {
+            let Some(row) = tx
+                .query_opt(
+                    "UPDATE messages SET queued=false WHERE id=(
+                     SELECT id FROM messages WHERE queued ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+                 ) RETURNING *",
+                    &[],
                 )
-                .optional()?;
-            let Some(mut m) = row else { return Ok(None) };
-            let channel = by_id(&tx, m.channel_id)?;
-            tx.execute("UPDATE messages SET queued=0 WHERE id=?", [m.id])?;
-            attach_share(&mut m, &settings::read_settings(&tx)?);
-            m.status = "pending".into();
-            tx.commit()?;
+                .await?
+            else {
+                return Ok(None);
+            };
+            let mut m = message(&row)?;
+            let channel = by_id(tx, m.channel_id).await?;
+            attach_share(&mut m, &settings::read_settings(tx).await?);
             Ok(Some(Job {
                 channel,
                 message: m,
@@ -426,25 +458,26 @@ impl Db {
         if m.id == 0 {
             return Ok(m);
         }
-        self.run(move |db| {
-            if db.execute(
-                "UPDATE messages SET status=?,error=?,failure_kind=?,duration_ms=?,completed_at=?
-                    WHERE id=? AND status='pending' AND queued=0",
-                params![
-                    m.status,
-                    m.error,
-                    m.failure_kind,
-                    m.duration_ms,
-                    m.completed_at,
-                    m.id
-                ],
-            )? != 1
-            {
-                return Err(internal("无法保存投递状态"));
-            }
+        self.run(async move |db| {
+            let row = db
+                .query_opt(
+                    "UPDATE messages SET status=$1,error=$2,failure_kind=$3,duration_ms=$4,
+                        completed_at=$5
+                     WHERE id=$6 AND status='pending' AND NOT queued RETURNING *",
+                    &[
+                        &m.status,
+                        &m.error,
+                        &m.failure_kind,
+                        &m.duration_ms,
+                        &m.completed_at,
+                        &m.id,
+                    ],
+                )
+                .await?
+                .ok_or_else(|| internal("无法保存投递状态"))?;
             // Sharing may have been disabled or the link revoked during network I/O.
-            let mut saved = db.query_row("SELECT * FROM messages WHERE id=?", [m.id], message)?;
-            attach_share(&mut saved, &settings::read_settings(db)?);
+            let mut saved = message(&row)?;
+            attach_share(&mut saved, &settings::read_settings(db).await?);
             // A replacement link belongs only to the administrator who rotated it.
             if saved.share_url != m.share_url {
                 saved.share_url = None;
@@ -476,36 +509,23 @@ impl Db {
             return Err(invalid("请指定 1 至 16 个不同的消息编号"));
         }
         let limits = self.limits.clone();
-        self.run(move |db| {
-            let tx = db.transaction()?;
-            let cfg = settings::read_settings(&tx)?;
-            let grant = scope.grant(&tx, Action::Retry, &limits, cfg.rpm)?;
+        self.run(async move |tx| {
+            let cfg = settings::read_settings(tx).await?;
+            let grant = scope.grant(tx, Action::Retry, &limits, cfg.rpm).await?;
             let owner = grant.channel_id;
             if !cfg.persist {
                 return Err(invalid("批次重试需要开启消息记录"));
             }
             let rows = tx
-                .prepare(
-                    "SELECT * FROM messages
-                     WHERE batch=?1 AND (?2 IS NULL OR owner_id=?2)
-                     AND (?3 IS NULL OR issuer_hash=?3) ORDER BY id",
-                )?
-                .query_map(params![uuid, owner, scope.issuer()], |r| {
-                    let owner: i64 = r.get("owner_id")?;
-                    let guard: Option<String> = r.get(if matches!(scope, Scope::All) {
-                        "route_guard"
-                    } else {
-                        "retry_guard"
-                    })?;
-                    Ok((message(r)?, owner, guard))
-                })?
-                .collect::<sql::Result<Vec<_>>>()?;
+                .query(BATCH_QUERY, &[&uuid, &owner, &scope.issuer()])
+                .await?;
             if rows.is_empty() {
                 return Err(NO_MESSAGE);
             }
             let mut targets = Vec::new();
             let mut originals = Vec::new();
-            for (m, owner, guard) in rows {
+            for row in rows {
+                let m = message(&row)?;
                 if matches!(m.status.as_str(), "queued" | "pending") {
                     return Err(Error(StatusCode::CONFLICT, "批次仍在投递"));
                 }
@@ -517,7 +537,13 @@ impl Db {
                 {
                     continue;
                 }
-                let ch = checked_target(&tx, &scope, &m, owner, guard.as_deref())?;
+                let owner = row.try_get("owner_id")?;
+                let guard = row.try_get(if matches!(scope, Scope::All) {
+                    "route_guard"
+                } else {
+                    "retry_guard"
+                })?;
+                let ch = checked_target(tx, &scope, &m, owner, guard).await?;
                 originals.push(m.id);
                 targets.push((ch, m.body, owner));
             }
@@ -533,20 +559,19 @@ impl Db {
             if targets.is_empty() {
                 return Err(Error(StatusCode::CONFLICT, "没有可重试的明确失败项"));
             }
-            check_queue(&tx, targets.len())?;
+            check_queue(tx, targets.len()).await?;
             // Mark the source rows and enqueue the new batch atomically.
-            let batch = create_batch(&tx, &scope, grant, &cfg, targets, true, None)?;
+            let batch = create_batch(tx, &scope, grant, &cfg, targets, true, None).await?;
             tx.execute(
-                "UPDATE messages SET retry_of=? WHERE batch=?",
-                params![uuid, batch.uuid],
-            )?;
-            for id in originals {
-                tx.execute(
-                    "UPDATE messages SET retry_uuid=? WHERE id=?",
-                    params![batch.uuid, id],
-                )?;
-            }
-            tx.commit()?;
+                "UPDATE messages SET retry_of=$1 WHERE batch=$2",
+                &[&uuid, &batch.uuid],
+            )
+            .await?;
+            tx.execute(
+                "UPDATE messages SET retry_uuid=$1 WHERE id=ANY($2)",
+                &[&batch.uuid, &originals],
+            )
+            .await?;
             Ok((batch.uuid, batch.jobs.len()))
         })
         .await
@@ -554,26 +579,23 @@ impl Db {
 
     pub async fn status(&self, scope: Scope, uuid: String) -> Result<BatchStatus> {
         let limits = self.limits.clone();
-        self.run(move |db| {
-            let tx = db.transaction()?;
-            let cfg = settings::read_settings(&tx)?;
-            let grant = scope.grant(&tx, Action::Status, &limits, cfg.rpm)?;
+        self.run(async move |tx| {
+            let cfg = settings::read_settings(tx).await?;
+            let grant = scope.grant(tx, Action::Status, &limits, cfg.rpm).await?;
             let id = grant.channel_id;
             if uuid::Uuid::parse_str(&uuid).is_err() {
                 return Err(NO_MESSAGE);
             }
-            let mut stmt = tx.prepare(
-                "SELECT * FROM messages WHERE batch=?1 AND (?2 IS NULL OR owner_id=?2)
-                 AND (?3 IS NULL OR issuer_hash=?3) ORDER BY id",
-            )?;
-            let rows = stmt
-                .query_map(params![uuid, id, scope.issuer()], |r| {
-                    let owner: Option<i64> = r.get("owner_id")?;
-                    let guard: Option<String> = r.get("route_guard")?;
+            let rows = tx
+                .query(BATCH_QUERY, &[&uuid, &id, &scope.issuer()])
+                .await?
+                .iter()
+                .map(|r| {
+                    let owner: Option<i64> = r.try_get("owner_id")?;
+                    let guard: Option<String> = r.try_get("route_guard")?;
                     Ok((message(r)?, owner, guard))
-                })?
-                .collect::<sql::Result<Vec<_>>>()?;
-            drop(stmt);
+                })
+                .collect::<Result<Vec<_>>>()?;
             let mut messages = Vec::with_capacity(rows.len());
             let mut retryable_ids = Vec::new();
             let can_retry = matches!(scope, Scope::All)
@@ -586,7 +608,9 @@ impl Db {
                     && m.failure_kind.as_deref() == Some("rejected")
                     && m.retry_uuid.is_none()
                     && let Some(owner) = owner
-                    && checked_target(&tx, &scope, &m, owner, guard.as_deref()).is_ok()
+                    && checked_target(tx, &scope, &m, owner, guard.as_deref())
+                        .await
+                        .is_ok()
                 {
                     retryable_ids.push(m.id);
                 }
@@ -596,19 +620,19 @@ impl Db {
             if messages.is_empty() {
                 return Err(NO_MESSAGE);
             }
-            let (removed, removed_failed) = tx.query_row(
-                "SELECT coalesce(sum(total),0),coalesce(sum(failed),0) FROM removed_results
-                 WHERE batch=?1 AND (?2 IS NULL OR owner_id=?2)",
-                params![uuid, id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            tx.commit()?;
+            let removed = tx
+                .query_one(
+                    "SELECT coalesce(sum(total),0)::bigint,coalesce(sum(failed),0)::bigint
+                     FROM removed_results WHERE batch=$1 AND ($2::bigint IS NULL OR owner_id=$2)",
+                    &[&uuid, &id],
+                )
+                .await?;
             Ok(BatchStatus {
                 uuid,
                 retryable_ids,
                 items: messages,
-                removed,
-                removed_failed,
+                removed: removed.try_get(0)?,
+                removed_failed: removed.try_get(1)?,
             })
         })
         .await

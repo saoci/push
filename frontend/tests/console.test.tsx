@@ -1,8 +1,9 @@
 import { act, useState, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { afterEach, beforeEach, expect, test } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { Toasty } from "@cloudflare/kumo"
 import type { Channel, Hook, Member, Message } from "../src/api"
+import type { Monitor } from "../src/monitors"
 import { GroupFields, ChannelFields, channelValues } from "../src/components/ChannelFields"
 import { HistoryFilters, appendFilters, emptyFilters } from "../src/components/HistoryFilters"
 import { messageFields } from "../src/components/MessageTemplates"
@@ -12,6 +13,7 @@ import { Backup } from "../src/components/Backup"
 import { Brand, SiteContext } from "../src/components/Brand"
 import { notify, toasts } from "../src/components/Common"
 import { SiteSettings } from "../src/components/SiteSettings"
+import { MonitorForm } from "../src/components/MonitorForm"
 import { SecretField } from "../src/components/Secrets"
 import { BatchDialog, BatchState } from "../src/components/BatchDetails"
 import { trendSeries } from "../src/components/Trend"
@@ -76,10 +78,10 @@ test("网站名称预览和恢复默认仅变更待保存的内容", async () =>
   expect(save.disabled).toBe(false)
   const button = (text: string) => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === text)!
   await act(() => button("恢复默认 Logo").click())
-  expect(preview.querySelector("img")!.getAttribute("src")).toBe("/push.svg")
+  expect(preview.querySelector("img")!.getAttribute("src")).toBe("/gateway.svg")
   expect(name.value).toBe("新站")
   await act(() => button("恢复默认").click())
-  expect(name.value).toBe("Push")
+  expect(name.value).toBe("Gateway")
   expect(container.firstElementChild!.textContent).toBe("测试站")
   expect(container.firstElementChild!.querySelector("img")!.getAttribute("src")).toBe(site.logo)
 })
@@ -319,7 +321,7 @@ test("草稿回执丢失后穿插发送模板，原草稿仍复用之前的键",
 })
 
 test("排队时只能撤销原有分享，领取后可以生成新链接", async () => {
-  const shared: Message = { ...item, status: "queued", share_url: "https://push.example.org/message/test" }
+  const shared: Message = { ...item, status: "queued", share_url: "https://gateway.example.org/message/test" }
   await mount(<Sharing item={shared} defaultHours={10} refresh={() => {}} />)
   expect(container.textContent).toContain("撤销分享")
   expect(container.textContent).not.toContain("重新生成链接")
@@ -339,4 +341,69 @@ test("导出备份时两次输入不同口令会停留在确认表单", async ()
   await act(() => form.requestSubmit())
   expect(form.textContent).toContain("两次输入的口令不一致")
   expect(form.isConnected).toBe(true)
+})
+
+test("监控默认私有，只有启用公开并填写别名才会提交公开名称", async () => {
+  const calls: RequestInit[] = []
+  vi.stubGlobal("fetch", async (path: string, options: RequestInit) => {
+    expect(path).toBe("/api/monitors")
+    calls.push(options)
+    return Response.json({ id: 1, key: null }, { status: 201 })
+  })
+  try {
+    for (const publish of [false, true]) {
+      const saved = vi.fn()
+      await mount(<MonitorForm key={String(publish)} channels={[{ ...channel, is_default: true }]} saved={saved} close={() => {}} />)
+      const form = document.querySelector<HTMLFormElement>("form#monitor")!
+      const input = (name: string) => form.querySelector<HTMLInputElement>('input[name="' + name + '"]')!
+      await changeInput(input("name"), "内部网站")
+      await changeInput(input("target"), "https://example.com/health")
+      expect(input("public_name")).toBeNull()
+      if (publish) {
+        const toggles = form.querySelectorAll<HTMLButtonElement>('[role="switch"]')
+        await act(() => toggles[toggles.length - 1].click())
+        await changeInput(input("public_name"), "主站")
+      }
+      await act(() => form.requestSubmit())
+      expect(saved).toHaveBeenCalledWith(null)
+      expect(JSON.parse(String(calls.at(-1)?.body))).not.toHaveProperty("revision")
+      expect(JSON.parse(String(calls.at(-1)?.body))).toMatchObject({
+        name: "内部网站", public_name: publish ? "主站" : "", target: "https://example.com/health",
+        channel_id: null, failures: 3, recoveries: 2, interval: 60, timeout: 10, retry: 20,
+      })
+    }
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test("监控编辑期间公开名称被撤下，修改宽限时间仍提交原版本并提示冲突", async () => {
+  const fetch = vi.fn(async (_path: string, _options: RequestInit) =>
+    Response.json({ message: "监控已更改，请刷新后重试" }, { status: 409 }),
+  )
+  vi.stubGlobal("fetch", fetch)
+  const saved = vi.fn()
+  const render = (revision: string, alias: string) => mount(
+    <MonitorForm
+      monitor={{ id: 2, config: { kind: "heartbeat", name: "任务", public_name: alias, revision } } as Monitor}
+      channels={[{ ...channel, is_default: true }]}
+      saved={saved}
+      close={() => {}}
+    />,
+  )
+  try {
+    await render("before", "备份")
+    const form = document.querySelector<HTMLFormElement>("form#monitor")!
+    await changeInput(form.querySelector<HTMLInputElement>('[name="grace"]')!, "120")
+    await render("after", "")
+    await act(() => form.requestSubmit())
+    expect(fetch).toHaveBeenCalledWith("/api/monitors/2", expect.objectContaining({ method: "PUT" }))
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toMatchObject({
+      revision: "before", grace: 120, public_name: "备份",
+    })
+    expect(form.textContent).toContain("监控已更改，请刷新后重试")
+    expect(saved).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

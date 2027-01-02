@@ -134,7 +134,7 @@ pub async fn login(
     headers: HeaderMap,
     Json(input): Json<Login>,
 ) -> Result<Response> {
-    if headers.get("x-push-client").is_none_or(|h| h != "web") {
+    if headers.get("x-gateway-client").is_none_or(|h| h != "web") {
         return Err(invalid("请从控制台发起登录"));
     }
     let mut flows = app.github.flows.lock().await;
@@ -174,7 +174,7 @@ fn verifier_cookie(origin: &str, verifier: &str, ttl: u64) -> String {
     } else {
         ""
     };
-    format!("push_gh={verifier}; Path={CALLBACK}; HttpOnly; SameSite=Lax; Max-Age={ttl}{secure}")
+    format!("gateway_gh={verifier}; Path={CALLBACK}; HttpOnly; SameSite=Lax; Max-Age={ttl}{secure}")
 }
 
 impl Flows {
@@ -247,7 +247,7 @@ impl Github {
     }
 
     async fn identify(&self, client: &Credentials, code: &str, verifier: &str) -> Option<User> {
-        let agent = concat!("Push/", env!("CARGO_PKG_VERSION"));
+        let agent = concat!("Gateway/", env!("CARGO_PKG_VERSION"));
         let token = transport::client(&self.token_url, self.local)
             .await
             .ok()?
@@ -280,7 +280,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(query): Query<Callback>,
 ) -> Response {
-    let Some(verifier) = auth::cookie(&headers, "push_gh=") else {
+    let Some(verifier) = auth::cookie(&headers, "gateway_gh=") else {
         return Redirect::to(EXPIRED).into_response();
     };
     let (flow, revision) = {

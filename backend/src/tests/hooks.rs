@@ -132,42 +132,30 @@ async fn disabled_targets_and_storage_conflicts_are_caught_before_hook_activatio
 }
 
 #[tokio::test]
-async fn upgrade_keeps_v2_members_in_order_and_hook_keys_bound_to_the_original_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v2.db");
-    let key = "a".repeat(64);
-    {
-        let db = tokio_rusqlite::rusqlite::Connection::open(&path).unwrap();
-        for sql in [
-            include_str!("../schema.sql"),
-            include_str!("../store/expand.sql"),
-            include_str!("../store/outcomes.sql"),
-        ] {
-            db.execute_batch(sql).unwrap();
-        }
-        db.execute_batch(
-            "INSERT INTO channels(name,kind) VALUES('offline','websocket'),('team','group');
-            INSERT INTO members VALUES(3,2,'user',0),(3,1,'',1);",
-        )
-        .unwrap();
-        db.execute("INSERT INTO hooks(name,enabled,key_hash,channel_id,fields,template) VALUES('test',1,?,3,'{}','{\"content\":\"hello\"}')",[auth::digest(&key)]).unwrap();
-    }
+async fn reopening_preserves_group_order_and_hook_binding() {
+    let mut db = store::Db::test().await;
+    let save = async |doc: Value| {
+        db.save(None, serde_json::from_value(doc).unwrap(), false)
+            .await
+            .unwrap()
+            .id
+    };
+    let offline = save(json!({"name":"offline","kind":"websocket","enabled":true,"secret":"offline-client-for-local-test"})).await;
+    let team = save(json!({"name":"team","kind":"group","enabled":true,"members":[{"id":offline,"to":"user"},{"id":1}]})).await;
+    let rule = serde_json::from_value(json!({"name":"test","enabled":true,"channel_id":team,"fields":{},"template":{"content":"hello"}})).unwrap();
+    let (_, key) = db.save_hook(None, rule).await.unwrap();
+    let key = key.unwrap();
     for _ in 0..2 {
-        let db = store::Db::open(path.clone()).await.unwrap();
+        db = db.reopen().await;
         let channels = db.channels().await.unwrap();
-        assert_eq!(channels[2].members[0].id, 2);
+        assert_eq!(channels[2].members[0].id, offline);
         assert_eq!(channels[2].members[0].to, "user");
         assert_eq!(channels[2].members[1].id, 1);
         let hook = db.hook(key.clone()).await.unwrap();
-        assert_eq!(json!(hook.channel_id), 3);
+        assert_eq!(hook.channel_id, Some(team));
         assert_eq!(hook.transform(&json!({})).unwrap().content, "hello");
-        db.run(|db| {
-            let mut s = db.prepare("PRAGMA foreign_key_check")?;
-            assert!(!s.exists([])?);
-            Ok(())
-        })
-        .await
-        .unwrap();
+        assert!(db.delete(offline).await.is_err());
+        assert!(db.delete(team).await.is_err());
     }
 }
 
@@ -294,8 +282,7 @@ async fn only_explicit_null_follows_the_current_default() {
 
 #[tokio::test]
 async fn edited_or_rotated_hooks_cannot_dispatch_using_stale_rules() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = store::Db::open(dir.path().join("stale.db")).await.unwrap();
+    let db = store::Db::test().await;
     let rule = || {
         serde_json::from_value(json!({"name":"x","channel_id":null,"enabled":true,"fields":{},"template":{"content":"hi"}})).unwrap()
     };
@@ -570,24 +557,18 @@ fn template_variable_detection_and_render_share_the_same_dollar_scanner() {
 }
 
 #[tokio::test]
-async fn migrated_literal_wildcard_paths_never_fall_back_to_a_different_field() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("old.db");
-    let key = "e".repeat(64);
-    {
-        let db = tokio_rusqlite::rusqlite::Connection::open(&path).unwrap();
-        for sql in [
-            include_str!("../schema.sql"),
-            include_str!("../store/expand.sql"),
-            include_str!("../store/outcomes.sql"),
-        ] {
-            db.execute_batch(sql).unwrap();
-        }
-        db.execute("INSERT INTO hooks(name,enabled,key_hash,channel_id,fields,template) VALUES('literal',1,?,1,?,?)",
-            [auth::digest(&key),json!({"key":"data.*","heads":"rows.#[0]"}).to_string(),json!({"content":"$key $heads"}).to_string()]).unwrap();
-    }
+async fn literal_wildcard_paths_survive_restart_without_matching_a_different_field() {
+    let mut db = store::Db::test().await;
+    let rule = serde_json::from_value(json!({
+        "name":"literal","enabled":true,"channel_id":1,
+        "fields":{"key":{"path":"data.*","literal":true},"heads":"rows.#[0]"},
+        "template":{"content":"$key $heads"}
+    }))
+    .unwrap();
+    let (_, key) = db.save_hook(None, rule).await.unwrap();
+    let key = key.unwrap();
     for _ in 0..2 {
-        let db = store::Db::open(path.clone()).await.unwrap();
+        db = db.reopen().await;
         let hook = db.hook(key.clone()).await.unwrap();
         hook.validate().unwrap();
         let doc = json!({"data":{"*":"literal"},"rows":[[3,0],[4,1]]});

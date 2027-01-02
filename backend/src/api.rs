@@ -4,7 +4,9 @@ pub mod github;
 pub mod history;
 pub mod hooks;
 pub mod manage;
+pub mod monitors;
 pub mod push;
+pub mod status_pages;
 pub mod templates;
 pub mod tokens;
 use crate::{

@@ -16,7 +16,7 @@ export const hookPresets: HookPreset[] = [
     },
     template: { title: "$name · $action", content: "版本号 $version", url: "$link" },
     sample: {
-      repository: { name: "Push" },
+      repository: { name: "Gateway" },
       action: "published",
       release: { tag_name: "v1.2.0", html_url: "https://example.org/releases/v1.2.0" },
     },
@@ -31,7 +31,7 @@ export const hookPresets: HookPreset[] = [
     },
     template: { title: "$name · $branch", content: "流水线状态 $status", url: "$link" },
     sample: {
-      project: { name: "Push" },
+      project: { name: "Gateway" },
       object_attributes: { ref: "main", status: "success", url: "https://example.org/pipelines/42" },
     },
   },

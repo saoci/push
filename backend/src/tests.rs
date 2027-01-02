@@ -3,14 +3,15 @@ mod backup;
 mod channel_ops;
 mod github;
 mod hooks;
+mod monitors;
 mod site;
+mod status_pages;
 use super::*;
 use axum::{
     body::{Body, to_bytes},
     http::Method,
 };
 use serde_json::Value;
-use tempfile::TempDir;
 use tower::ServiceExt;
 
 const ADMIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -19,7 +20,7 @@ const PUSH: &str = "push_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 struct Site {
     router: Router,
     cookie: String,
-    _data: TempDir,
+    db: store::Db,
 }
 
 impl Site {
@@ -36,13 +37,14 @@ impl Site {
         github: api::github::Github,
         runtime: runtime::Runtime,
     ) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let db = store::Db::open(dir.path().join("push.db")).await.unwrap();
+        let db = store::Db::test().await;
         let app = Arc::new(App {
-            db,
+            db: db.clone(),
             auth: auth::Auth::new(ADMIN.into()).unwrap(),
             github,
             local_hooks,
+            local_monitors: local_hooks,
+            probe_slots: Semaphore::new(16),
             aliases: api::compat::aliases("").unwrap(),
             capacity: Arc::new(Semaphore::new(32)),
             backup_slots: Arc::new(Semaphore::new(2)),
@@ -53,7 +55,7 @@ impl Site {
         let mut site = Self {
             router,
             cookie: String::new(),
-            _data: dir,
+            db,
         };
         let login = site.request("POST", "/api/session", ADMIN, "", "").await;
         assert_eq!(login.status(), 200);
@@ -80,7 +82,7 @@ impl Site {
         if token == "session" {
             req = req
                 .header(header::COOKIE, &self.cookie)
-                .header("x-push-client", "web");
+                .header("x-gateway-client", "web");
         } else if token == "cookie" {
             req = req.header(header::COOKIE, &self.cookie);
         } else if !token.is_empty() {
@@ -346,9 +348,7 @@ async fn real_webhook_delivery_and_partial_failures() {
 
 #[tokio::test]
 async fn restart_marks_uncertain_deliveries_without_replaying() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("push.db");
-    let db = store::Db::open(path.clone()).await.unwrap();
+    let db = store::Db::test().await;
     db.reserve(
         auth::Scope::All,
         input::Input {
@@ -362,38 +362,46 @@ async fn restart_marks_uncertain_deliveries_without_replaying() {
     )
     .await
     .unwrap();
-    drop(db);
-    let db = store::Db::open(path).await.unwrap();
+    let db = db.reopen().await;
     let history = db.history(Default::default()).await.unwrap();
     assert_eq!(history.total, 1);
     assert_eq!(history.items[0].status, "failed");
 }
 
 #[tokio::test]
-async fn preserves_v010_database_and_existing_channel_ids() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("push.db");
-    {
-        let old = tokio_rusqlite::rusqlite::Connection::open(&path).unwrap();
-        old.execute_batch(include_str!("schema.sql")).unwrap();
-        old.execute_batch(
-            "
-          INSERT INTO channels(id,name,kind,secret) VALUES(8,'原通道','bark','private-device');
-          INSERT INTO messages(channel_id,channel,kind,title,content,status)
-            VALUES(8,'原通道','bark','历史','已送达','success')",
+async fn reopening_preserves_channels_messages_and_singleton_defaults() {
+    let mut db = store::Db::test().await;
+    db.run(async |tx| {
+        tx.batch_execute(
+            "INSERT INTO channels(name,kind,secret) VALUES('原通道','bark','private-device');
+             INSERT INTO messages(channel_id,channel,kind,title,content,status)
+             VALUES(2,'原通道','bark','历史','已送达','success')",
         )
-        .unwrap();
-    }
+        .await?;
+        Ok(())
+    })
+    .await
+    .unwrap();
     for _ in 0..2 {
-        let db = store::Db::open(path.clone()).await.unwrap();
+        db = db.reopen().await;
         let channels = db.channels().await.unwrap();
         assert_eq!(channels.len(), 2);
-        assert_eq!(channels[1].id, 8);
+        assert_eq!(channels[1].id, 2);
         assert_eq!(channels[1].secret, "private-device");
         let page = db.history(Default::default()).await.unwrap();
         assert_eq!(page.total, 1);
         assert_eq!(page.items[0].content, "已送达");
         assert_eq!(page.items[0].status, "success");
+        db.read(async |tx| {
+            let count: i64 = tx
+                .query_one("SELECT count(*) FROM status_pages", &[])
+                .await?
+                .try_get(0)?;
+            assert_eq!(count, 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 }
 

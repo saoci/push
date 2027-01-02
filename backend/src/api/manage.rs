@@ -67,12 +67,11 @@ pub async fn chats(
 pub async fn push_token_status(State(app): State<Shared>) -> Result<Json<serde_json::Value>> {
     let enabled: bool = app
         .db
-        .run(|db| {
-            Ok(
-                db.query_row("SELECT EXISTS(SELECT 1 FROM push_token)", [], |row| {
-                    row.get(0)
-                })?,
-            )
+        .read(async |db| {
+            Ok(db
+                .query_one("SELECT EXISTS(SELECT 1 FROM push_token)", &[])
+                .await?
+                .try_get(0)?)
         })
         .await?;
     Ok(Json(serde_json::json!({"enabled":enabled})))
@@ -87,11 +86,13 @@ pub async fn set_push_token(
     }
     let hash = auth::digest(&input.token);
     app.db
-        .run(move |db| {
+        .run(async move |db| {
             db.execute(
-                "INSERT OR REPLACE INTO push_token(id,hash) VALUES(1,?)",
-                [hash],
-            )?;
+                "INSERT INTO push_token(id,hash) VALUES(1,$1)
+                 ON CONFLICT (id) DO UPDATE SET hash=excluded.hash",
+                &[&hash],
+            )
+            .await?;
             Ok(())
         })
         .await?;
@@ -101,8 +102,8 @@ pub async fn set_push_token(
 
 pub async fn revoke_push_token(State(app): State<Shared>) -> Result<StatusCode> {
     app.db
-        .run(|db| {
-            db.execute("DELETE FROM push_token", [])?;
+        .run(async |db| {
+            db.execute("DELETE FROM push_token", &[]).await?;
             Ok(())
         })
         .await?;

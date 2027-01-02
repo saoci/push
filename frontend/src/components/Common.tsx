@@ -96,7 +96,7 @@ export function StatusBadge({ message }: { message: Message }) {
   const status = message.failure_kind ?? message.status
   const style = status === "rejected" ? "failed" : status
   return (
-    <Badge className="push-badge" variant={variants[style]}>
+    <Badge className="gateway-badge" variant={variants[style]}>
       <span className={"dot " + style} />
       {statusLabels[status]}
     </Badge>

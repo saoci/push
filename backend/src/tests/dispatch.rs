@@ -140,10 +140,8 @@ async fn api_accepts_queue_and_reports_completion() {
 
 #[tokio::test]
 async fn restart_resumes_only_unclaimed_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("queue.db");
+    let db = store::Db::test().await;
     {
-        let db = store::Db::open(path.clone()).await.unwrap();
         for body in ["claimed", "waiting"] {
             let plan = input::Input {
                 content: body.into(),
@@ -161,7 +159,7 @@ async fn restart_resumes_only_unclaimed_rows() {
             "claimed"
         );
     }
-    let db = store::Db::open(path).await.unwrap();
+    let db = db.reopen().await;
     let page = db.history(Default::default()).await.unwrap();
     assert_eq!(page.items[1].status, "failed");
     assert_eq!(page.items[1].failure_kind.as_deref(), Some("unknown"));
@@ -818,4 +816,41 @@ async fn unrecorded_fanout_preserves_input_order_when_jobs_finish_out_of_order()
     assert_eq!(result["results"][1]["status"], "failed");
     assert_eq!(site.list().await["total"], 0);
     task.abort();
+}
+
+#[tokio::test]
+async fn concurrent_reservations_cannot_overfill_the_final_queue_slot() {
+    let db = store::Db::test().await;
+    db.run(async |tx| {
+        let level: String = tx
+            .query_one("SHOW transaction_isolation", &[])
+            .await?
+            .try_get(0)?;
+        assert_eq!(level, "read committed");
+        tx.batch_execute(
+            "INSERT INTO messages(channel_id,channel,kind,title,content,queued)
+             SELECT 1,'inbox','inbox','','queued',true FROM generate_series(1,1023)",
+        )
+        .await?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let reserve = || {
+        let plan = input::Input {
+            content: "last".into(),
+            asynchronous: true,
+            ..Default::default()
+        }
+        .normalize(false)
+        .unwrap();
+        db.reserve(auth::Scope::All, plan, Arc::new(Semaphore::new(1)))
+    };
+    let (a, b) = tokio::join!(reserve(), reserve());
+    assert!(matches!(
+        (a, b),
+        (Ok(_), Err(Error(StatusCode::TOO_MANY_REQUESTS, _)))
+            | (Err(Error(StatusCode::TOO_MANY_REQUESTS, _)), Ok(_))
+    ));
+    assert_eq!(db.history(Default::default()).await.unwrap().total, 1024);
 }

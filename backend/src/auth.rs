@@ -74,8 +74,9 @@ impl Auth {
     pub fn issue(&self, login: Login, secure: bool) -> Result<String> {
         let id = random_key()?;
         let secure = if secure { "; Secure" } else { "" };
-        let cookie =
-            format!("push_sid={id}; Path=/api; SameSite=Strict; HttpOnly; Max-Age={TTL}{secure}");
+        let cookie = format!(
+            "gateway_sid={id}; Path=/api; SameSite=Strict; HttpOnly; Max-Age={TTL}{secure}"
+        );
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.len() >= 16 {
             sessions.pop_front();
@@ -142,10 +143,10 @@ pub fn cookie<'a>(headers: &'a HeaderMap, prefix: &str) -> Option<&'a str> {
 
 pub fn session_id(headers: &HeaderMap) -> Result<&str> {
     // A custom header also keeps cross-origin forms from using the session.
-    if headers.get("x-push-client").is_none_or(|h| h != "web") {
+    if headers.get("x-gateway-client").is_none_or(|h| h != "web") {
         return Err(DENIED);
     }
-    cookie(headers, "push_sid=").ok_or(DENIED)
+    cookie(headers, "gateway_sid=").ok_or(DENIED)
 }
 
 pub fn verify(app: &App, headers: &HeaderMap) -> Result<()> {
@@ -181,7 +182,7 @@ pub async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Result<Res
     Ok((
         [(
             header::SET_COOKIE,
-            "push_sid=; Path=/api; SameSite=Strict; HttpOnly; Max-Age=0",
+            "gateway_sid=; Path=/api; SameSite=Strict; HttpOnly; Max-Age=0",
         )],
         StatusCode::NO_CONTENT,
     )
@@ -200,7 +201,7 @@ pub async fn session(State(app): State<Shared>, headers: HeaderMap) -> Response 
     }
 }
 
-// Scope is checked inside the same SQLite transaction as fan-out and record creation.
+// Scope is checked inside the same transaction as fan-out and record creation.
 pub enum Scope {
     All,
     Global(String),
@@ -243,21 +244,20 @@ impl Scope {
         }
     }
 
-    pub fn grant(
+    pub async fn grant(
         &self,
-        db: &tokio_rusqlite::rusqlite::Connection,
+        db: &tokio_postgres::Transaction<'_>,
         action: Action,
         limits: &crate::runtime::Limiter<(String, bool)>,
         rpm: u32,
     ) -> Result<Grant> {
-        use tokio_rusqlite::OptionalExtension;
         let mut can_status = true;
         let legacy_status = action == Action::Status && self.issuer().is_none();
         let mut quota = if legacy_status { 300 } else { rpm };
         let channel_id = match self {
-            Self::All => Ok(None),
+            Self::All => None,
             Self::Named(hash) => {
-                let token = crate::store::tokens::active(db, hash)?;
+                let token = crate::store::tokens::active(db, hash).await?;
                 let allowed = match action {
                     Action::Send => token.can_send,
                     Action::Status => token.can_status,
@@ -268,38 +268,41 @@ impl Scope {
                 }
                 can_status = token.can_status;
                 quota = token.rpm;
-                Ok(token.channel_id)
+                token.channel_id
             }
-            Self::Global(hash) => db
-                .query_row("SELECT 1 FROM push_token WHERE hash=?", [hash], |_| {
-                    Ok(None)
-                })
-                .optional()?
-                .ok_or(DENIED),
-            Self::Fixed(id) => Ok(Some(*id)),
+            Self::Global(hash) => {
+                db.query_opt("SELECT 1 FROM push_token WHERE hash=$1", &[hash])
+                    .await?
+                    .ok_or(DENIED)?;
+                None
+            }
+            Self::Fixed(id) => Some(*id),
             Self::Hook { hash, revision } => db
-                .query_row(
-                    "SELECT channel_id FROM hooks WHERE key_hash=? AND enabled=1 AND revision=?",
-                    (hash, revision),
-                    |r| r.get(0),
+                .query_opt(
+                    "SELECT channel_id FROM hooks WHERE key_hash=$1 AND enabled AND revision=$2",
+                    &[hash, revision],
                 )
-                .optional()?
-                .ok_or(Error(StatusCode::NOT_FOUND, "Webhook 不存在或已变更")),
-            Self::Channel(hash) => db
-                .query_row(
-                    "SELECT id FROM channels WHERE token_hash=? AND enabled=1",
-                    [hash],
-                    |r| r.get(0),
+                .await?
+                .ok_or(Error(StatusCode::NOT_FOUND, "Webhook 不存在或已变更"))?
+                .try_get(0)?,
+            Self::Channel(hash) => Some(
+                db.query_opt(
+                    "SELECT id FROM channels WHERE token_hash=$1 AND enabled",
+                    &[hash],
                 )
-                .optional()?
-                .map(Some)
-                .ok_or(DENIED),
-        }?;
+                .await?
+                .ok_or(DENIED)?
+                .try_get(0)?,
+            ),
+        };
         if !matches!(self, Self::All | Self::Fixed(_)) {
             limits.check((self.namespace(), legacy_status), quota)?;
         }
         if let Self::Named(hash) = self {
-            db.execute("UPDATE named_tokens SET last_used_at=unixepoch() WHERE hash=? AND last_used_at IS NOT unixepoch()", [hash])?;
+            db.execute(
+                "UPDATE named_tokens SET last_used_at=$2 WHERE hash=$1 AND last_used_at IS DISTINCT FROM $2",
+                &[hash, &crate::store::now()],
+            ).await?;
         }
         Ok(Grant {
             channel_id,

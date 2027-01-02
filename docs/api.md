@@ -1,6 +1,6 @@
 # 接入指南
 
-[启动 Push](../README.md#启动) 后，在控制台「API 接入」复制当前地址的调用示例。首次启动日志中的 `ADMIN_TOKEN` 只用于登录。在「设置」中生成 `PUSH_TOKEN` 后即可发往任意已启用的通道，建议为每个调用方创建有明确权限和期限的[应用令牌](access.md)。
+[启动 Gateway](../README.md#启动) 后，在控制台「API 接入」复制当前地址的调用示例。首次启动日志中的 `ADMIN_TOKEN` 只用于登录。在「设置」中生成 `PUSH_TOKEN` 后即可发往任意已启用的通道，建议为每个调用方创建有明确权限和期限的[应用令牌](access.md)。
 
 [通道管理与 WebSocket](channels.md) · [消息模板](templates.md) · [自定义 HTTP](outbound.md) · [平台分段与投递诊断](providers.md) · [配置备份与恢复](backup.md)
 
@@ -23,7 +23,7 @@ curl --fail-with-body "$base/api/message/status/$UUID" \
 
 查询成功时 `success: true` 表示查到了批次。请用 `status` 判断投递进度，`4` 为排队、`1` 为发送中、`2` 为全部成功、`3` 为至少一项未确认成功。`results` 列出当前令牌可见且仍保留的投递记录。
 
-删除部分记录后，`removed` 和 `removed_failed` 分别表示已删除总数和其中的失败数。已删除的失败项仍计入批次状态。全部记录删除后计数也会清除，查询返回 404。升级前已删除的记录无法补计。
+删除部分记录后，`removed` 和 `removed_failed` 分别表示已删除总数和其中的失败数。已删除的失败项仍计入批次状态。全部记录删除后计数也会清除，查询返回 404。
 
 `POST /push` 支持 JSON 或 URL 编码的表单，`GET /push` 使用查询参数。两者均从 `Authorization: Bearer …` 读取凭证，正文大小上限 64 KiB。
 
@@ -71,6 +71,147 @@ curl --fail-with-body -X POST "$base/api/message/$UUID/retry" \
 - 批次未结束、没有可重试项、令牌与原请求不符或相关通道、群组已编辑或删除时返回 409。达到推送限额或队列已满时返回 429。
 - 服务重启后只继续处理尚未领取的排队任务。没有失败分类的早期记录按 `unknown` 处理。控制台「消息记录」可按失败类型筛选，核对后可手动编辑再发。
 
+## 服务监控
+
+在「服务监控」添加网站、端口或心跳任务。选择固定通道、群组，或跟随当前默认通道。主动检测连续失败 3 次确认故障，连续成功 2 次确认恢复。首次成功即正常，短暂失败会计入检测统计。故障持续期间默认不重复提醒。「立即检测」计入统计和连续次数，「测试通知」只发送测试消息。
+
+### 心跳上报
+
+为定时任务选择「心跳监控」，创建时复制一次性显示的地址。比如每天执行一次备份，上报间隔设为 86400 秒，允许延迟 3600 秒。将完整地址保存在任务环境变量 `HEARTBEAT_URL`，成功完成任务后才上报。
+
+```sh
+./backup.sh && curl --fail --silent --show-error --max-time 10 -X POST "$HEARTBEAT_URL"
+```
+
+`POST /heartbeat/{key}` 无需会话或推送令牌，无需请求体，成功返回 204。超过上报间隔加允许延迟即告警，创建或继续监控后从当前时间开始计时，下一次上报立即恢复。密钥只在创建和重置时返回，重置前的地址或暂停中的监控返回 404。请用 HTTPS，避免在代理日志里记录完整上报地址。心跳上报按来源 IP 独立应用设置中的每分钟限额。
+
+### 免登录状态页
+
+登录页的「查看服务状态」指向默认页 `/status`。独立页面使用 `/status/{slug}`，例如 `/status/web`。各页单独选择服务和公开名称，同一监控可以只出现在子页，也可以在多个页面使用不同的别名。公开页不列出其他页面。链接不提供身份验证，请只发布适合任何人查看的内容。维护公告由管理员手动编写，与实际暂停探测的维护窗口相互独立。
+
+- `GET /api/status` 和 `GET /api/status/{slug}` 无需登录，同一来源合计每分钟最多 60 次请求。草稿、已下线、已删除及不存在的子页返回 404。
+- 返回服务器 Unix 秒数 `at`、页面标题 `title`、页面图标 `logo`、当前展示的维护公告 `announcements` 和本页服务 `items`。图标为空时沿用 `GET /api/site` 的图标。公告含标题、正文、展示起止时间。尚未生效和过期的公告不返回。
+- 每项服务只包含本页公开名称 `name`、可选分组 `group`、检测类型 `kind`、确认状态 `status`、最近 24 小时统计 `day` 及近 90 天日统计 `days`。状态取值为 `unknown`、`up`、`down`、`paused`、`maintenance`。日历按 UTC 划分，每项为 `[当天起始秒,成功次数,总次数]`。无记录的日期留空。实际检测地址、内部名称、密钥、故障详情、维护和静默配置等不会返回。
+- 页面可按状态、别名和分组搜索筛选。自定义分组按首次出现的顺序排列，同名分组合并，可跨检测类型。未填分组的服务按检测类型归类。悬停、触摸或用方向键查看每日结果。页面可见时每 30 秒刷新一次，下线或撤销后已打开的页面在下次刷新时更新。
+
+### 状态页管理接口
+
+在「服务监控 → 管理状态页」管理页面。以下接口需要控制台会话和 `X-Gateway-Client: web`。默认页固定为 `id=1`、`slug=""` 且始终发布，可修改标题、Logo、公告及成员。其他页面可保存为草稿、发布、下线或删除。
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET /api/status-pages` | 列出页面的 `id`、`revision`、`slug`、`title`、`published`、服务数 `service_count` 和全部公告数 `announcement_count` |
+| `GET /api/status-pages/{id}` | 读取完整配置和当前版本，包括未展示的公告 |
+| `POST /api/status-pages` | 提交新配置，201 返回完整页面及 `id`、`revision` |
+| `PUT /api/status-pages/{id}` | 完整替换配置，带上读取时的 `revision` 并去掉 `id`，成功返回新版本。版本过期或短名称重复返回 409 |
+| `DELETE /api/status-pages/{id}?revision=3` | 将 3 换成确认删除时看到的页面版本。删除子页及其展示配置后返回 204，保留监控与检测历史。缺少版本返回 400，版本过期返回 409，页面不存在返回 404 |
+
+创建子页草稿的示例。将 `monitor_id` 换成实际监控编号。确认内容后使用 PUT 将 `published` 改为 `true`。
+
+```json
+{
+  "slug": "web",
+  "title": "网站与接口",
+  "logo": "",
+  "published": false,
+  "services": [
+    { "monitor_id": 1, "name": "个人博客", "group": "网站服务" },
+    { "monitor_id": 2, "name": "公共 API", "group": "开发者服务" }
+  ],
+  "announcements": [
+    { "title": "数据库例行维护", "content": "周六凌晨升级数据库，期间接口可能短暂中断。", "start": null, "end": null }
+  ]
+}
+```
+
+- 短名称支持 1 至 48 位小写字母、数字和短横线，首尾不能使用短横线。更改短名称后旧链接失效。标题和每项公开名称均为 1 至 80 个字符。Logo 为空字符串或不超过 96 × 96 像素的 PNG Data URL。整个请求体限制为 256 KiB。
+- `services` 数组决定显示顺序。同一页面不能重复选择相同监控。分组可空，最多 60 个字符。删除监控会从所有页面同步移除该服务。
+- 每页最多 20 条纯文本公告，标题 1 至 80 个字符，正文 1 至 2000 个字符。`start` 和 `end` 使用 Unix 秒，控制台按本地时间输入。开始时刻包含在内，结束时刻不包含在内，留空或 `null` 表示该侧不限。发布时间仅影响公告可见性，不触发通知、不改变探测计划。
+
+### 监控管理接口
+
+以下接口均需控制台会话和 `X-Gateway-Client: web`。创建或更新时提交 JSON，例如
+
+```json
+{
+  "name": "主站健康检查",
+  "kind": "http",
+  "target": "https://example.com/health",
+  "channel_id": null,
+  "interval": 60,
+  "timeout": 10,
+  "retry": 20,
+  "failures": 3,
+  "recoveries": 2,
+  "repeat": 0,
+  "recovery": true,
+  "public_name": ""
+}
+```
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET /api/monitors` | 列出配置、当前状态、下次检测时间、24 小时和每日统计 |
+| `POST /api/monitors` | 201 返回 `id` 和 `key`。只有心跳任务的 `key` 非空 |
+| `GET /api/monitors/{id}` | 补充 7 天和 30 天统计，最近 240 条检测、100 条故障事件及 100 条告警记录 |
+| `PUT /api/monitors/{id}` | 提交完整的 `config` 对象，保留原 `revision`。不能更改类型。修改目标或响应条件会结束当前故障并重新判定状态，保留过往统计 |
+| `PUT /api/monitors/{id}/pause` | 提交 `{"paused":true}` 暂停，传 `false` 继续。暂停结束当前故障，不发送恢复通知 |
+| `PUT /api/monitors/{id}/mute` | 在 `until` 字段指定未来的 Unix 秒数，传 `{"until":0}` 取消静默。成功返回 204 |
+| `POST /api/monitors/preview` | 用模拟事件预览标题和正文，无需先创建监控，不触发投递 |
+| `POST /api/monitors/{id}/check` | HTTP 或 TCP 立即检测一次，204 表示已记录检测结果。暂停、维护、并发检测或执行期间因编辑等原因丢弃结果时返回 409 |
+| `POST /api/monitors/{id}/test` | 按已保存模板发送标记为「测试」的模拟故障通知，返回逐项投递结果，静默时仍可手动测试 |
+| `POST /api/monitors/{id}/rotate` | 重置心跳地址，返回新 `key` |
+| `DELETE /api/monitors/{id}` | 删除监控及所属统计、故障和告警记录，保留已进入推送系统的消息 |
+| `GET /api/monitors/summary` | 返回各确认状态的数量 |
+| `GET /api/monitors/stream` | SSE 仅推送变更序号，收到后重新读取监控数据 |
+
+- 列表和详情中的 `config.revision` 是版本字符串。新建时不传，编辑时原样提交到请求体的 `revision` 字段。缺失返回 400。配置、静默截止时间或默认页公开名称发生变化后，旧版提交返回 409。请重新获取并核对最新内容后再编辑。日常检测和其他状态页的调整不会使版本失效。
+- `name` 必填，最多 80 个字符。`public_name` 选填，最多 80 个字符，填写即在默认页公开此别名及该监控的历史统计。留空或关闭「在默认状态页公开」只撤下默认页中的服务。列表和详情的 `status_pages` 返回该监控所在各页的标题、短名称、发布状态和公开别名。
+- `kind` 默认 `http`。HTTP(S) 的 `target` 为完整地址，默认 GET 收到 2xx 响应头即成功，不跟随重定向。TCP 的 `kind` 为 `tcp`，目标示例为 `example.com:443`，建立连接即成功。心跳的 `kind` 为 `heartbeat`，无需目标地址。
+- 时间单位均为秒。`interval` 为 10 至 2678400，默认 60。`timeout` 为 1 至 60，默认 10，覆盖整个探测过程，包括连接和 TLS 握手。`retry` 为 5 至 3600，默认 20，用于确认故障或恢复期间的再次检测。`failures`、`recoveries` 各为 1 至 10。心跳只看上报间隔和允许延迟 `grace`（0 至 604800，接口默认 0），无需多次确认。心跳超时判定不占用网络探测并发名额。
+- `repeat` 为 0 时关闭重复提醒，开启时为 60 至 2678400。达到提醒间隔且再次检测仍失败时通知。`recovery` 默认开启。`channel_id` 为已有通道或群组编号，省略或传 `null` 跟随默认通道。开启消息记录时走持久化队列，关闭时仅支持同步外部投递。再次启用已停用的通道前，无法向该通道发送告警。
+- 修改 `retry` 或 `repeat` 会根据上次检测和告警时间重新计算适用的检测计划。已到期的任务由下一轮调度处理。
+- 指定固定通道或群组时，若从告警产生到进入推送系统之间，通道、群组或成员的配置版本发生变化，系统会取消这次投递，告警记录显示失败原因。已进入消息队列的任务照常处理。跟随默认通道时，在进入推送系统时读取当前默认通道。
+- 群组告警会保留部分已删除消息的成功与失败计数，直至该批次最后一条消息被删除，届时投递结果显示为未知。
+- `day`、`week`、`month` 为 `[成功次数,总次数]`，30 天按小时精度计算。可用率为实际成功次数占检测次数的比例。停机期间不补造样本。原始检测保留 7 天，小时统计 90 天，日统计 365 天，每小时清理。故障事件和告警记录保留至删除监控。监控与 Gateway 同进程，建议在其他主机上探测 Gateway 自身的 `/healthz`。
+
+### 响应检查与证书
+
+只有 `kind: "http"` 支持以下选项。省略 `assertion` 或传 `null` 时只判断状态码。开启后，收到 2xx 再检查正文。正文超过 1 MiB、读取失败或条件不符均计为一次失败，沿用连续次数阈值。不会在故障原因里写入响应内容或预期值。
+
+- `"assertion": {"kind":"keyword","text":"ready","negate":false}` 要求 UTF-8 正文包含指定文本，区分大小写。关键词为 1 至 512 个字符。把 `negate` 设为 `true` 可要求不包含该文本。
+- `"assertion": {"kind":"json","path":"items.0.ready","equals":true}` 要求路径存在且值相等。路径支持点分隔的字段和数组下标，或 JSON Pointer，如 `/items/0/ready`。预期值支持布尔值、数字和最多 128 字节的字符串，字符串 `"true"` 与布尔值 `true` 不相等。
+- `cert_days` 默认 0，表示关闭提醒。HTTPS 可设为 1 至 365 天。从本次通过 TLS 校验的连接读取站点证书，`state.cert_expires_at` 为到期时间的 Unix 秒数。进入提醒期且尚未过期时，相同到期时间只提醒一次。即将到期不影响可用率，TLS 连接失败仍计入检测失败。
+
+### 维护与静默
+
+配置时间使用 Unix 秒数，控制台按浏览器本地时间输入和显示。
+
+- `maintenance` 接受一个含 `start` 和 `end` 的对象，起始时间包含在内，结束时间不包含在内。传 `null` 取消。进入维护会结束未关闭的故障，不发送恢复通知。维护期间暂停检测，心跳上报返回 204 且不采样。结束后恢复主动检测，心跳任务重新计时。手动暂停优先，维护结束不会解除手动暂停。
+- `mute_until` 指定静默截止时间，传 `null` 取消。静默期间照常统计检测和故障，抑制新产生的自动告警，已经进入投递流程的消息不受影响。静默期间首次确认的故障会在静默结束后重新检查，仍故障时通知一次，已恢复则无需补发。证书提醒在下次检测时重新判断。
+
+### 监控通知模板
+
+`alert_title` 最多 200 个字符且限单行，`alert_content` 最多 12000 个字符。两项分别留空时使用默认文案。如果实际展开后超限，自动告警回退到默认文案。支持纯文本和下列变量，缺失的值显示为「—」。
+
+| 变量 | 内容 |
+| --- | --- |
+| `$name`、`$event` | 管理名称、事件名称 |
+| `$reason`、`$duration` | 故障原因、持续时间 |
+| `$time`、`$expires` | 事件时间、证书到期时间，均为 UTC |
+| `$latency`、`$$` | 检测耗时（毫秒）、字面量美元符号 |
+
+向 `POST /api/monitors/preview` 提交以下 JSON，读取返回的 `title` 和 `content`。这里的 `kind` 是事件类型，可选 `down`、`reminder`、`recovery` 或 `certificate`。
+
+```json
+{
+  "name": "主站",
+  "kind": "down",
+  "alert_title": "$name · $event",
+  "alert_content": "$time · $reason · $latency"
+}
+```
+
 ## Webhook
 
 **接收事件**　在「Webhook」新建接口，选择 GitHub 版本发布、GitLab 流水线、Grafana 告警或 Uptime Kuma 监控预设，使用附带的示例预览效果。创建时选择固定通道、固定群组或跟随系统默认通道，复制只显示一次的接口地址。下面的请求适用于 GitHub 版本发布预设。
@@ -78,17 +219,17 @@ curl --fail-with-body -X POST "$base/api/message/$UUID/retry" \
 ```sh
 curl --fail-with-body "$HOOK_URL" \
   -H 'Content-Type: application/json' \
-  -d '{"repository":{"name":"Push"},"release":{"tag_name":"v1.2.0"}}'
+  -d '{"repository":{"name":"Gateway"},"release":{"tag_name":"v1.2.0"}}'
 ```
 
-自定义字段映射 `{"name":"repository.name","version":"release.tag_name"}` 配合模板 `{"title":"$name 发布新版本","content":"版本号 $version"}`，将生成一条标题为「Push 发布新版本」的消息。模板仅能设置 `title`、`description`、`content`、`url`、`render_mode`、`async`。任何持有地址的人都能触发投递，泄露后请立即轮换。
+自定义字段映射 `{"name":"repository.name","version":"release.tag_name"}` 配合模板 `{"title":"$name 发布新版本","content":"版本号 $version"}`，将生成一条标题为「Gateway 发布新版本」的消息。模板仅能设置 `title`、`description`、`content`、`url`、`render_mode`、`async`。任何持有地址的人都能触发投递，泄露后请立即轮换。
 
 **提取与预览**　路径支持根节点 `$`、点分路径、数组下标（如 `items[0].name`）和 JSON Pointer（如 `/a~1b` 读取键 `a/b`）。每条点分路径可用一个 `#`。`alerts.#` 取数组长度，`alerts.#.status` 将各项的状态提取为 JSON 数组文本。字符串规则缺字段时拒绝该事件。还支持下列常用 GJSON 条件语法。规则不执行脚本。
 
 | 规则 | 结果 |
 | --- | --- |
 | `rows.#[0]` | 读取二维数组每行的第一个值，兼容旧版下标语法 |
-| `{"path":"data.*","literal":true}` | 只读取名为 `*` 的键。升级时旧版含 `*` 或 `?` 的点分路径自动保留字面匹配 |
+| `{"path":"data.*","literal":true}` | 只读取名为 `*` 的键。 |
 | `alerts.#(status=="firing").name` | 首个匹配的名称 |
 | `alerts.#(severity=="critical")#.name` | 全部匹配的名称，未匹配时返回空数组 |
 | `alerts.#(name%"api-*")#.status` | 名称符合通配符的全部状态，`*` 匹配任意个字符，`?` 匹配单个字符 |
@@ -98,9 +239,9 @@ curl --fail-with-body "$HOOK_URL" \
 
 条件支持 `==`、`!=`、`<`、`<=`、`>`、`>=`、`%` 和 `!%`。路径中的字符串条件值使用双引号，放入 JSON 时要转义。路径最多 256 字节，默认值最多 2048 字节，分隔符最多 64 字节。每条规则最多 32 个变量。对象键含特殊字符时请使用 JSON Pointer。
 
-管理接口为 `GET /api/webhooks`、`POST /api/webhooks`、`PUT /api/webhooks/{id}`、`DELETE /api/webhooks/{id}` 和 `POST /api/webhooks/{id}/rotate`。创建和编辑都要显式传 `channel_id`，整数表示固定目标，`null` 表示每次新事件受理时解析当前默认通道。旧规则升级后仍为固定目标。
+管理接口为 `GET /api/webhooks`、`POST /api/webhooks`、`PUT /api/webhooks/{id}`、`DELETE /api/webhooks/{id}` 和 `POST /api/webhooks/{id}/rotate`。创建和编辑都要显式传 `channel_id`，整数表示固定目标，`null` 表示每次新事件受理时解析当前默认通道。
 
-展开「用示例 JSON 预览消息」即可查看转换结果。管理接口 `POST /api/webhooks/preview` 需要控制台会话和 `X-Push-Client: web` 请求头。提交 `{"hook":{"name":"监控","channel_id":1,"enabled":true,"fields":{"n":"alerts.#"},"template":{"content":"告警数 $n"}},"payload":{"alerts":[{},{}]}}`，响应中的 `message.content` 为「告警数 2」，`async` 为 `false`。预览及启用规则时会校验转换结果和目标是否可用，包括成员状态与存储要求。预览不保存规则、不创建投递记录，也不测试实际连通性。若已保存规则的通道或存储设置后来改变，列表会提示受影响的规则。
+展开「用示例 JSON 预览消息」即可查看转换结果。管理接口 `POST /api/webhooks/preview` 需要控制台会话和 `X-Gateway-Client: web` 请求头。提交 `{"hook":{"name":"监控","channel_id":1,"enabled":true,"fields":{"n":"alerts.#"},"template":{"content":"告警数 $n"}},"payload":{"alerts":[{},{}]}}`，响应中的 `message.content` 为「告警数 2」，`async` 为 `false`。预览及启用规则时会校验转换结果和目标是否可用，包括成员状态与存储要求。预览不保存规则、不创建投递记录，也不测试实际连通性。若已保存规则的通道或存储设置后来改变，列表会提示受影响的规则。
 
 **向外发送**　在「推送通道」选择 Webhook。可通过 `config.http` 设置[请求方法、Basic 或 Bearer 认证、自定义头和超时](outbound.md)。默认 POST 一个含 `title`、`content`、`channel` 的 JSON 对象，接收端应返回 2xx。自定义请求模板支持 `$title`、`$description`、`$content`、`$url`、`$channel`、`$to`、`$uuid`。两类模板都只替换字符串值，字面量 `$` 写作 `$$`。
 
@@ -132,9 +273,9 @@ websocat -H="Authorization: Bearer $WS_KEY" \
 
 ## 记录、统计与分享
 
-登录页可通过 `GET /api/site` 读取公开的网站名称 `name` 和图标 `logo`，默认值为 `{"name":"Push","logo":""}`。
+登录页可通过 `GET /api/site` 读取公开的网站名称 `name` 和图标 `logo`，默认值为 `{"name":"Gateway","logo":""}`。
 
-以下接口仅供管理员会话使用，需 `X-Push-Client: web` 和会话 Cookie。请求体为 JSON。时间均为 Unix 秒，日期区间包含起点 `from`，不包含终点 `until`。
+以下接口仅供管理员会话使用，需 `X-Gateway-Client: web` 和会话 Cookie。请求体为 JSON。时间均为 Unix 秒，日期区间包含起点 `from`，不包含终点 `until`。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -155,7 +296,7 @@ websocat -H="Authorization: Bearer $WS_KEY" \
 
 ## 控制台登录
 
-按[绑定步骤](#github-登录可选)配置 GitHub。控制台使用 `X-Push-Client: web`，管理接口还需有效的 `push_sid` 会话 Cookie。下表中的 `origin` 为浏览器的 `location.origin`，不含路径或末尾斜杠。POST 和 PUT 的请求体使用 JSON。
+按[绑定步骤](#github-登录可选)配置 GitHub。控制台使用 `X-Gateway-Client: web`，管理接口还需有效的 `gateway_sid` 会话 Cookie。下表中的 `origin` 为浏览器的 `location.origin`，不含路径或末尾斜杠。POST 和 PUT 的请求体使用 JSON。
 
 | 路径 | 用途 |
 | :--- | :--- |
@@ -173,17 +314,17 @@ websocat -H="Authorization: Bearer $WS_KEY" \
 ### GitHub 登录（可选）
 
 1. 用管理令牌登录，打开「设置 → GitHub 登录」。请使用日常访问的 HTTPS 地址。本机开发也可使用 HTTP 的 `127.0.0.1`、`localhost` 或 `[::1]`。
-2. [创建 GitHub OAuth App](https://github.com/settings/applications/new)。Homepage URL 填控制台地址，例如 `https://push.example.com`。Authorization callback URL 从设置页复制，例如 `https://push.example.com/api/auth/github/callback`。
+2. [创建 GitHub OAuth App](https://github.com/settings/applications/new)。Homepage URL 填控制台地址，例如 `https://gateway.example.com`。Authorization callback URL 从设置页复制，例如 `https://gateway.example.com/api/auth/github/callback`。
 3. 在 GitHub 生成 Client Secret，把它和 Client ID 填回设置页。点击「前往 GitHub 绑定」，确认授权的账号。返回后核对账号名和数字 ID。
 
-只有这一个账号可通过 GitHub 管理控制台。登录时请使用绑定时的协议、域名和端口。服务端需能访问 `github.com` 和 `api.github.com`。反向代理应转发回调查询参数，并避免记录授权码。应用密钥保存在 SQLite 中，请保护数据目录和备份。Push 不保存 GitHub 访问令牌，也不请求仓库权限。
+只有这一个账号可通过 GitHub 管理控制台。登录时请使用绑定时的协议、域名和端口。服务端需能访问 `github.com` 和 `api.github.com`。反向代理应转发回调查询参数，并避免记录授权码。应用密钥保存在 PostgreSQL 中，请限制数据库和备份的访问权限。Gateway 不保存 GitHub 访问令牌，也不请求仓库权限。
 
 建议先在隐私窗口试一次 GitHub 登录，再取消勾选「允许密码登录（管理令牌）」。关闭后，现有会话仍有效，新的 `ADMIN_TOKEN` 登录会被拒绝。解除绑定会删除本地应用凭据、结束 GitHub 会话并恢复管理令牌登录。推送令牌不受影响。
 
-**无法登录时**，在服务器上停止 Push，备份完整数据目录。使用有权写入该目录的账号执行以下命令，按实际路径替换 `./data`。重启后可使用 `admin.token` 中的原令牌登录。
+**无法登录时**，先停服并备份 PostgreSQL 数据库。使用有写权限的账号连接 Gateway 使用的数据库，在对应 schema 中执行以下 SQL。重启后可使用 `admin.token` 中的原令牌登录。
 
-```sh
-sqlite3 ./data/push.db 'UPDATE github_auth SET token_login=1 WHERE id=1;'
+```sql
+UPDATE github_auth SET token_login=TRUE WHERE id=1;
 ```
 
 ## 运行与数据
@@ -192,4 +333,4 @@ sqlite3 ./data/push.db 'UPDATE github_auth SET token_login=1 WHERE id=1;'
 - **出站**　默认禁止访问本地和私网目标。确需连接内网 Webhook、OneBot、Bark 或 SMTP 时才设置 `ALLOW_LOCAL_WEBHOOKS=1`。
 - **留存**　记录默认长期保存。设置保留天数后按小时清理，`0` 表示永久。关闭保存前须将默认通道改为外部通道或不含本地收件箱的群组。关闭后仅支持同步外发，新消息无法查询状态、重试或分享。清理会跳过排队和发送中的任务。
 - **分享**　默认关闭。启用并设置服务地址后，持有 `/message/{随机密钥}` 链接的人可阅读对应消息。可为新链接设置默认有效期，单条消息可独立撤销或重新生成。关闭分享或更换地址会撤销全部已有链接。
-- **升级**　先停服备份完整的 `DATA_DIR`（容器内为 `/data`），再用新镜像挂载同一目录（默认 `./data`）。服务会自动升级 SQLite。回退时恢复升级前的备份和原镜像。
+- **存储**　[配置 PostgreSQL 连接](../README.md#启动)后首次启动会自动建表。每个 schema 仅运行一个实例。升级前先停服，备份 PostgreSQL 数据库和 `DATA_DIR/admin.token`（容器内为 `/data/admin.token`），再用新镜像连接同一数据库并挂载同一目录。

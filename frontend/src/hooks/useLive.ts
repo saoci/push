@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 
 // Fetch carries the same session-bound header as the admin API. A lost stream
 // falls back to polling until it reconnects. Coalesce bursts from group sends.
-export function useLive(refresh: () => void) {
+export function useLive(refresh: () => void, path = "/api/message/stream") {
   const [live, setLive] = useState(false)
   useEffect(() => {
     const abort = new AbortController()
@@ -23,8 +23,8 @@ export function useLive(refresh: () => void) {
     }
     async function connect() {
       try {
-        const response = await fetch("/api/message/stream", {
-          headers: { "X-Push-Client": "web" },
+        const response = await fetch(path, {
+          headers: { "X-Gateway-Client": "web" },
           cache: "no-store",
           signal,
         })
@@ -72,6 +72,6 @@ export function useLive(refresh: () => void) {
       clearTimeout(pending)
       document.removeEventListener("visibilitychange", visible)
     }
-  }, [refresh])
+  }, [refresh, path])
   return live
 }

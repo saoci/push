@@ -2,11 +2,9 @@ use super::*;
 
 #[tokio::test]
 async fn github_binding_is_persistent_and_cannot_be_overwritten() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("push.db");
-    let db = store::Db::open(path.clone()).await.unwrap();
+    let db = store::Db::test().await;
     let binding = |user_id| store::GithubBinding {
-        origin: "https://push.example.com".into(),
+        origin: "https://gateway.example.com".into(),
         client_id: "client".into(),
         client_secret: "secret".into(),
         user_id,
@@ -15,8 +13,7 @@ async fn github_binding_is_persistent_and_cannot_be_overwritten() {
     assert!(db.github().await.unwrap().is_none());
     db.bind_github(binding(42)).await.unwrap();
     db.set_token_login(false).await.unwrap();
-    drop(db);
-    let db = store::Db::open(path).await.unwrap();
+    let db = db.reopen().await;
     assert!(!db.login_methods(false).await.unwrap().token_login);
     assert_eq!(db.bind_github(binding(43)).await.unwrap_err().0, 409);
     let saved = db.github().await.unwrap().unwrap();
@@ -37,7 +34,7 @@ fn github_revocation_keeps_token_sessions() {
             .split(';')
             .next()
             .unwrap()
-            .strip_prefix("push_sid=")
+            .strip_prefix("gateway_sid=")
             .unwrap()
             .to_owned()
     };
@@ -51,7 +48,7 @@ fn github_revocation_keeps_token_sessions() {
 
 const STATUS: &str = "/api/auth/github";
 const SETTINGS: &str = "/api/settings/github";
-const ORIGIN: &str = "https://push.example.com";
+const ORIGIN: &str = "https://gateway.example.com";
 
 async fn provider() -> (Site, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -107,7 +104,7 @@ async fn begin(site: &Site, bind: bool) -> (String, String) {
         .method("POST")
         .uri(path)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-push-client", "web")
+        .header("x-gateway-client", "web")
         .header(header::COOKIE, if bind { site.cookie.as_str() } else { "" })
         .body(Body::from(data.to_string()))
         .unwrap();
@@ -118,7 +115,7 @@ async fn begin(site: &Site, bind: bool) -> (String, String) {
         cookie.contains("SameSite=Lax") && cookie.contains("HttpOnly") && cookie.contains("Secure")
     );
     let cookie = cookie.split(';').next().unwrap().to_owned();
-    let verifier = cookie.strip_prefix("push_gh=").unwrap();
+    let verifier = cookie.strip_prefix("gateway_gh=").unwrap();
     let body: Value =
         serde_json::from_slice(&to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
     let url = reqwest::Url::parse(body["url"].as_str().unwrap()).unwrap();
@@ -162,7 +159,7 @@ async fn callback(
         .get_all(header::SET_COOKIE)
         .iter()
         .map(|v| v.to_str().unwrap())
-        .find(|v| v.starts_with("push_sid="));
+        .find(|v| v.starts_with("gateway_sid="));
     assert_eq!(sid.is_some(), expected == "/");
     sid.map(|v| {
         assert!(v.contains("HttpOnly") && v.contains("SameSite=Strict") && v.contains("Secure"));
@@ -267,7 +264,7 @@ async fn github_binding_requires_a_live_admin_session_and_single_use_browser_sta
     let (state, cookie) = begin(&site, true).await;
     let expired = "/?github=expired#settings";
     callback(&site, "wrong", &cookie, "code=owner", expired).await;
-    callback(&site, &state, "push_gh=wrong", "code=owner", expired).await;
+    callback(&site, &state, "gateway_gh=wrong", "code=owner", expired).await;
     callback(&site, &state, "", "code=owner", expired).await;
     callback(
         &site,

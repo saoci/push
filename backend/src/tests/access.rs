@@ -38,7 +38,7 @@ async fn keyed(
     if token == "session" {
         req = req
             .header(header::COOKIE, &site.cookie)
-            .header("x-push-client", "web");
+            .header("x-gateway-client", "web");
     } else if !token.is_empty() {
         req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -89,7 +89,7 @@ async fn idempotent_concurrent_delivery_contacts_the_target_once() {
     .await;
     let mut cfg = site.call("GET", "/api/settings", Value::Null, 200).await;
     cfg["share"] = json!(true);
-    cfg["base_url"] = json!("https://push.example");
+    cfg["base_url"] = json!("https://gateway.example");
     site.call("PUT", "/api/settings", cfg, 200).await;
     let body = json!({"content":"payload","channel":" service "});
     let first = keyed(&site, "/push", PUSH, "event-1", body.clone(), &[200]);
@@ -115,7 +115,7 @@ async fn idempotent_concurrent_delivery_contacts_the_target_once() {
         first["results"][0]["share_url"]
             .as_str()
             .unwrap()
-            .starts_with("https://push.example/message/")
+            .starts_with("https://gateway.example/message/")
     );
     assert_eq!(pending["replayed"], true);
     assert_eq!(pending["uuid"], first["uuid"]);
@@ -188,15 +188,20 @@ async fn normalized_requests_share_keys_only_with_their_issuer() {
         .await;
     keyed(&site, "/push", token, key, same, &[401]).await;
     assert_eq!(site.list().await["total"], 4);
-    let conn =
-        tokio_rusqlite::rusqlite::Connection::open(site._data.path().join("push.db")).unwrap();
-    let count: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM idempotency WHERE length(key_hash)=64 AND length(fingerprint)=64
-         AND instr(key_hash,?1)=0 AND instr(fingerprint,?1)=0",
-            [key],
-            |r| r.get(0),
-        )
+    let count: i64 = site
+        .db
+        .read(async |db| {
+            Ok(db
+                .query_one(
+                    "SELECT count(*) FROM idempotency
+                     WHERE length(key_hash)=64 AND length(fingerprint)=64
+                     AND strpos(key_hash,$1)=0 AND strpos(fingerprint,$1)=0",
+                    &[&key],
+                )
+                .await?
+                .try_get(0)?)
+        })
+        .await
         .unwrap();
     assert_eq!(count, 4);
 }
@@ -251,22 +256,18 @@ async fn invalid_and_nonpersistent_requests_never_reserve_keys() {
 }
 
 #[tokio::test]
-async fn v3_upgrade_and_restart_preserve_pending_keys_until_the_last_claim_finishes() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("old.db");
-    {
-        let conn = tokio_rusqlite::rusqlite::Connection::open(&path).unwrap();
-        for schema in [
-            include_str!("../schema.sql"),
-            include_str!("../store/expand.sql"),
-            include_str!("../store/outcomes.sql"),
-            include_str!("../store/routing.sql"),
-        ] {
-            conn.execute_batch(schema).unwrap();
-        }
-        conn.execute("INSERT INTO push_token VALUES(1,?)", [auth::digest(PUSH)])
-            .unwrap();
-    }
+async fn restart_preserves_pending_keys_until_the_last_claim_finishes() {
+    let db = store::Db::test().await;
+    db.run(async |tx| {
+        tx.execute(
+            "INSERT INTO push_token VALUES(1,$1)",
+            &[&auth::digest(PUSH)],
+        )
+        .await?;
+        Ok(())
+    })
+    .await
+    .unwrap();
     let plan = || {
         let mut plan = input::Input {
             content: "preserve".into(),
@@ -281,25 +282,31 @@ async fn v3_upgrade_and_restart_preserve_pending_keys_until_the_last_claim_finis
     let scope = || auth::Scope::Global(auth::digest(PUSH));
     let cap = Arc::new(Semaphore::new(1));
     let first = {
-        let db = store::Db::open(path.clone()).await.unwrap();
         let mut cfg = db.settings().await.unwrap();
         cfg.idempotency_hours = 2;
         db.configure(cfg).await.unwrap();
         let batch = db.reserve(scope(), plan(), cap.clone()).await.unwrap();
-        db.run(|db| {
-            let ttl: i64 =
-                db.query_row("SELECT expires_at-unixepoch() FROM idempotency", [], |r| {
-                    r.get(0)
-                })?;
+        db.run(async |db| {
+            let ttl: i64 = db
+                .query_one(
+                    "SELECT expires_at-$1::bigint FROM idempotency",
+                    &[&store::now()],
+                )
+                .await?
+                .try_get(0)?;
             assert!((7190..=7200).contains(&ttl));
-            db.execute("UPDATE idempotency SET expires_at=unixepoch()-1", [])?;
+            db.execute(
+                "UPDATE idempotency SET expires_at=$1",
+                &[&(store::now() - 1)],
+            )
+            .await?;
             Ok(())
         })
         .await
         .unwrap();
         batch.uuid
     };
-    let db = store::Db::open(path).await.unwrap();
+    let db = db.reopen().await;
     db.prune().await.unwrap();
     let replay = db.reserve(scope(), plan(), cap.clone()).await.unwrap();
     assert!(replay.jobs.is_empty());
@@ -312,8 +319,11 @@ async fn v3_upgrade_and_restart_preserve_pending_keys_until_the_last_claim_finis
     assert_eq!(replay.replay.unwrap()[0].status, "pending");
     db.finish(job.message, None).await.unwrap();
     db.prune().await.unwrap();
-    db.run(|conn| {
-        let count: i64 = conn.query_row("SELECT count(*) FROM idempotency", [], |r| r.get(0))?;
+    db.read(async |conn| {
+        let count: i64 = conn
+            .query_one("SELECT count(*) FROM idempotency", &[])
+            .await?
+            .try_get(0)?;
         assert_eq!(count, 0);
         Ok(())
     })
@@ -450,17 +460,20 @@ async fn rotation_revocation_expiry_and_channel_deletion_invalidate_credentials(
     )
     .await;
     assert_ne!(via_path["uuid"], msg["uuid"]);
-    let conn =
-        tokio_rusqlite::rusqlite::Connection::open(site._data.path().join("push.db")).unwrap();
-    let stored: String = conn
-        .query_row("SELECT hash FROM named_tokens WHERE id=1", [], |r| r.get(0))
+    let stored: String = site
+        .db
+        .run(async |db| {
+            Ok(db
+                .query_one(
+                    "UPDATE named_tokens SET expires_at=$1 WHERE id=1 RETURNING hash",
+                    &[&store::now()],
+                )
+                .await?
+                .try_get(0)?)
+        })
+        .await
         .unwrap();
     assert_eq!(stored, auth::digest(second));
-    conn.execute(
-        "UPDATE named_tokens SET expires_at=unixepoch() WHERE id=1",
-        [],
-    )
-    .unwrap();
     reply(&site, "POST", "/push", second, body.clone(), 401).await;
     let listed = site.call("GET", "/api/tokens", Value::Null, 200).await;
     assert_eq!(listed[0]["expired"], true);
@@ -641,8 +654,7 @@ async fn trusted_source_and_credential_limits_are_independent() {
 
 #[tokio::test]
 async fn rejected_admission_does_not_consume_the_key_or_duplicate_delivery() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = store::Db::open(dir.path().join("atomic.db")).await.unwrap();
+    let db = store::Db::test().await;
     let plan = || {
         let mut plan = input::Input {
             content: "hello".into(),

@@ -7,7 +7,7 @@ const backend = "http://127.0.0.1:3000"
 // Specialize that loader at build time. Fall back to stock Kumo on changes.
 function shellExamples(): Plugin {
   return {
-    name: "push-shell-examples",
+    name: "gateway-shell-examples",
     apply: "build",
     transform(source, id) {
       if (!id.endsWith("/@cloudflare/kumo/dist/code.js")) return
@@ -29,6 +29,7 @@ export default defineConfig({
       "/api": { target: backend, ws: true },
       "/push": backend,
       "/webhook/": backend,
+      "/heartbeat/": backend,
       "/message/": backend,
       "^/[^/]+\\.send(?:\\?|$)": backend,
     },

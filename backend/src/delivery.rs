@@ -41,7 +41,7 @@ mod receipt;
 mod segments;
 pub use receipt::Receipt;
 mod validate;
-pub use validate::{Recipients, validate};
+pub use validate::{Recipients, endpoint, validate};
 
 pub mod apps;
 mod bots;
@@ -92,7 +92,7 @@ impl Message {
     }
     fn subject(&self) -> &str {
         if self.title.is_empty() {
-            "Push"
+            "Gateway"
         } else {
             &self.title
         }

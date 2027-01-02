@@ -123,7 +123,7 @@ pub async fn compatible(State(app): State<Shared>, req: Request) -> Result<Respo
 
 pub async fn test(State(app): State<Shared>, Path(id): Path<i64>) -> Result<Reply> {
     let input = Input {
-        title: "Push 通道测试".into(),
+        title: "Gateway 通道测试".into(),
         content: "连接正常，这是一条测试消息。".into(),
         ..Default::default()
     };

@@ -107,19 +107,17 @@ pub fn preview(template: &Value, values: &Vars) -> Result<Body> {
     Ok(body)
 }
 
-pub(super) fn row(r: &sql::Row) -> sql::Result<Entry> {
+pub(super) fn row(r: &Row) -> Result<Entry> {
     let template: Value =
-        serde_json::from_str(&r.get::<_, String>("template")?).map_err(|error| {
-            sql::Error::FromSqlConversionFailure(0, sql::types::Type::Text, Box::new(error))
-        })?;
-    let variables = variables(&template).map_err(|_| sql::Error::InvalidQuery)?;
+        serde_json::from_str(r.try_get("template")?).map_err(|_| internal("无法读取消息模板"))?;
+    let variables = variables(&template).map_err(|_| internal("无法读取消息模板变量"))?;
     Ok(Entry {
-        id: r.get("id")?,
-        created_at: r.get("created_at")?,
-        updated_at: r.get("updated_at")?,
+        id: r.try_get("id")?,
+        created_at: r.try_get("created_at")?,
+        updated_at: r.try_get("updated_at")?,
         variables,
         data: Template {
-            name: r.get("name")?,
+            name: r.try_get("name")?,
             template,
         },
     })
@@ -127,10 +125,15 @@ pub(super) fn row(r: &sql::Row) -> sql::Result<Entry> {
 
 impl Db {
     pub async fn templates(&self) -> Result<Vec<Entry>> {
-        self.run(|db| {
-            let mut stmt =
-                db.prepare("SELECT * FROM message_templates ORDER BY updated_at DESC,id DESC")?;
-            Ok(stmt.query_map([], row)?.collect::<sql::Result<_>>()?)
+        self.read(async |db| {
+            db.query(
+                "SELECT * FROM message_templates ORDER BY updated_at DESC,id DESC",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(row)
+            .collect()
         })
         .await
     }
@@ -138,45 +141,40 @@ impl Db {
     pub async fn save_template(&self, id: Option<i64>, mut data: Template) -> Result<Entry> {
         data.name = data.name.trim().to_owned();
         let variables = data.validate()?;
-        self.run(move |db| {
-            let tx = db.transaction()?;
-            let duplicate: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM message_templates WHERE name=? AND id!=?)",
-                params![data.name, id.unwrap_or(-1)],
-                |r| r.get(0),
-            )?;
+        self.run(async move |tx| {
+            let duplicate: bool = tx.query_one(
+                "SELECT EXISTS(SELECT 1 FROM message_templates WHERE name=$1 AND id IS DISTINCT FROM $2)",
+                &[&data.name,&id],
+            ).await?.try_get(0)?;
             if duplicate {
                 return Err(Error(StatusCode::CONFLICT, "消息模板名称已存在"));
             }
             let text = data.template.to_string();
-            let id = if let Some(id) = id {
-                let changed = tx.execute(
-                    "UPDATE message_templates SET name=?,template=?,updated_at=unixepoch() WHERE id=?",
-                    params![data.name, text, id],
-                )?;
-                if changed == 0 { return Err(NOT_FOUND); }
-                id
+            let saved = if let Some(id) = id {
+                tx.query_opt(
+                    "UPDATE message_templates SET name=$1,template=$2,updated_at=$3 WHERE id=$4
+                     RETURNING id,created_at,updated_at",
+                    &[&data.name,&text,&now(),&id],
+                ).await?.ok_or(NOT_FOUND)?
             } else {
-                tx.execute(
-                    "INSERT INTO message_templates(name,template) VALUES(?,?)",
-                    params![data.name, text],
-                )?;
-                tx.last_insert_rowid()
+                tx.query_one(
+                    "INSERT INTO message_templates(name,template) VALUES($1,$2)
+                     RETURNING id,created_at,updated_at",
+                    &[&data.name,&text],
+                ).await?
             };
-            let (created_at, updated_at) = tx.query_row(
-                "SELECT created_at,updated_at FROM message_templates WHERE id=?",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            tx.commit()?;
-            Ok(Entry {id, data, variables, created_at, updated_at})
+            Ok(Entry {id:saved.try_get(0)?, data, variables, created_at:saved.try_get(1)?,updated_at:saved.try_get(2)?})
         })
         .await
     }
 
     pub async fn delete_template(&self, id: i64) -> Result<()> {
-        self.run(move |db| {
-            if db.execute("DELETE FROM message_templates WHERE id=?", [id])? == 0 {
+        self.run(async move |db| {
+            if db
+                .execute("DELETE FROM message_templates WHERE id=$1", &[&id])
+                .await?
+                == 0
+            {
                 return Err(NOT_FOUND);
             }
             Ok(())

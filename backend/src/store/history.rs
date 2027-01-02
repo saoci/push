@@ -1,6 +1,6 @@
 use super::*;
-use sql::{params_from_iter, types::Value};
 use std::collections::BTreeMap;
+use tokio_postgres::types::ToSql;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -34,63 +34,70 @@ pub struct Totals {
     pub removed: i64,
 }
 
+type Params<'a> = Vec<&'a (dyn ToSql + Sync)>;
+
 impl Filter {
     // Generate SQL only from constant clauses. Parameterizing the actual
     // values keeps substring matches literal and date/channel indexes usable.
-    fn conditions(&self) -> Result<(String, Vec<Value>)> {
+    fn conditions(&self) -> Result<(String, Params<'_>)> {
         if self.from.zip(self.until).is_some_and(|(a, b)| a >= b)
             || self.channel_id.is_some_and(|id| id < 1)
             || self.batch.len() > 64
             || self.q.len() > 4096
             || self.recipient.len() > 1024
             || self.error.len() > 1024
+            || [&self.q, &self.batch, &self.recipient, &self.error]
+                .iter()
+                .any(|value| value.contains('\0'))
         {
             return Err(invalid("请检查筛选条件和日期范围"));
         }
-        let mut parts = vec!["1"];
-        let mut values = Vec::new();
+        let mut parts = vec!["TRUE".to_owned()];
+        let mut values: Params = Vec::new();
         if !self.q.is_empty() {
             parts.push(
-                "(instr(title,?1)>0 OR instr(content,?1)>0 OR instr(channel,?1)>0
-                OR instr(description,?1)>0 OR batch=?1 OR CAST(id AS TEXT)=?1)",
+                "(strpos(title,$1)>0 OR strpos(content,$1)>0 OR strpos(channel,$1)>0
+                OR strpos(description,$1)>0 OR batch=$1 OR id::text=$1)"
+                    .to_owned(),
             );
-            values.push(Value::Text(self.q.clone()));
+            values.push(&self.q);
         }
         match self.status.as_str() {
             "" => (),
-            "queued" => parts.push("queued=1"),
+            "queued" => parts.push("queued".to_owned()),
             "pending" | "success" | "failed" => {
-                parts.push("(queued=0 AND status=?)");
-                values.push(Value::Text(self.status.clone()));
+                values.push(&self.status);
+                parts.push(format!("(NOT queued AND status=${})", values.len()));
             }
             "partial" | "unknown" | "rejected" => {
-                parts.push("failure_kind=?");
-                values.push(Value::Text(self.status.clone()));
+                values.push(&self.status);
+                parts.push(format!("failure_kind=${}", values.len()));
             }
             _ => return Err(invalid("无效的消息状态")),
         }
-        if let Some(id) = self.channel_id {
-            parts.push("(channel_id=? OR owner_id=?)");
-            values.extend([Value::Integer(id), Value::Integer(id)]);
+        if let Some(id) = &self.channel_id {
+            values.push(id);
+            let n = values.len();
+            parts.push(format!("(channel_id=${n} OR owner_id=${n})"));
         }
-        for (part, bound) in [("created_at>=?", self.from), ("created_at<?", self.until)] {
+        for (part, bound) in [("created_at>=", &self.from), ("created_at<", &self.until)] {
             if let Some(value) = bound {
-                parts.push(part);
-                values.push(Value::Integer(value));
+                values.push(value);
+                parts.push(format!("{part}${}", values.len()));
             }
         }
-        for (part, field) in [
-            ("batch=?", &self.batch),
-            ("instr(recipient,?)>0", &self.recipient),
-            ("instr(error,?)>0", &self.error),
-        ] {
+        if !self.batch.is_empty() {
+            values.push(&self.batch);
+            parts.push(format!("batch=${}", values.len()));
+        }
+        for (column, field) in [("recipient", &self.recipient), ("error", &self.error)] {
             if !field.is_empty() {
-                parts.push(part);
-                values.push(Value::Text(field.clone()));
+                values.push(field);
+                parts.push(format!("strpos({column},${})>0", values.len()));
             }
         }
         if self.grouped {
-            parts.push("batch!=''");
+            parts.push("batch!=''".to_owned());
         }
         Ok((
             format!("FROM messages WHERE {}", parts.join(" AND ")),
@@ -99,23 +106,35 @@ impl Filter {
     }
 }
 
-fn batch_totals(db: &sql::Connection, uuid: &str) -> Result<Totals> {
-    let mut stmt = db.prepare_cached(
-        "SELECT count(*), count(*) FILTER (WHERE status='success'), count(*) FILTER (WHERE status='failed'),
-        (SELECT coalesce(sum(total),0) FROM removed_results WHERE batch=?1),
-        (SELECT coalesce(sum(failed),0) FROM removed_results WHERE batch=?1)
-        FROM messages WHERE batch=?1"
-    )?;
-    Ok(stmt.query_row([uuid], |r| {
-        let removed: i64 = r.get(3)?;
-        let removed_failed: i64 = r.get(4)?;
-        Ok(Totals {
-            total: r.get::<_, i64>(0)? + removed,
-            success: r.get::<_, i64>(1)? + removed - removed_failed,
-            failed: r.get::<_, i64>(2)? + removed_failed,
-            removed,
+// A filter selects batches. Retrieve all their outcomes, including partial
+// deletions, in a single query regardless of page size.
+async fn batch_totals(db: &Transaction<'_>, items: &[Message]) -> Result<BTreeMap<String, Totals>> {
+    let ids: Vec<_> = items.iter().map(|m| m.uuid.as_str()).collect();
+    let rows = db
+        .query(
+            "SELECT batch,count(*),count(*) FILTER(WHERE status='success'),
+                count(*) FILTER(WHERE status='failed'),
+                (SELECT coalesce(sum(total),0)::bigint FROM removed_results r WHERE r.batch=m.batch),
+                (SELECT coalesce(sum(failed),0)::bigint FROM removed_results r WHERE r.batch=m.batch)
+             FROM messages m WHERE batch=ANY($1) GROUP BY batch",
+            &[&ids],
+        )
+        .await?;
+    rows.iter()
+        .map(|r| {
+            let removed: i64 = r.try_get(4)?;
+            let removed_failed: i64 = r.try_get(5)?;
+            Ok((
+                r.try_get(0)?,
+                Totals {
+                    total: r.try_get::<_, i64>(1)? + removed,
+                    success: r.try_get::<_, i64>(2)? + removed - removed_failed,
+                    failed: r.try_get::<_, i64>(3)? + removed_failed,
+                    removed,
+                },
+            ))
         })
-    })?)
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -144,8 +163,8 @@ pub struct Cause {
 
 impl Db {
     pub async fn history(&self, filter: Filter) -> Result<History> {
-        let (cond, mut values) = filter.conditions()?;
-        self.run(move |db| {
+        self.read(async move |db| {
+            let (cond, mut values) = filter.conditions()?;
             let limit = if filter.limit == 0 {
                 20
             } else {
@@ -157,34 +176,38 @@ impl Db {
             } else {
                 "count(*)"
             };
-            let total = db.query_row(
-                &format!("SELECT {count} {cond}"),
-                params_from_iter(&values),
-                |r| r.get(0),
-            )?;
+            let total = db
+                .query_one(&format!("SELECT {count} {cond}"), &values)
+                .await?
+                .try_get(0)?;
+            let limit = i64::from(limit);
+            let page = format!("LIMIT ${} OFFSET ${}", values.len() + 1, values.len() + 2);
             let sql = if filter.grouped {
                 format!(
                     "SELECT * FROM messages WHERE id IN (
-                    SELECT max(id) {cond} GROUP BY batch ORDER BY max(id) DESC LIMIT ? OFFSET ?
+                    SELECT max(id) {cond} GROUP BY batch ORDER BY max(id) DESC {page}
                 ) ORDER BY id DESC"
                 )
             } else {
-                format!("SELECT * {cond} ORDER BY id DESC LIMIT ? OFFSET ?")
+                format!("SELECT * {cond} ORDER BY id DESC {page}")
             };
-            values.extend([Value::Integer(i64::from(limit)), Value::Integer(offset)]);
+            values.push(&limit);
+            values.push(&offset);
             let mut items = db
-                .prepare(&sql)?
-                .query_map(params_from_iter(values), message)?
-                .collect::<sql::Result<Vec<_>>>()?;
-            let cfg = settings::read_settings(db)?;
-            let mut batches = BTreeMap::new();
+                .query(&sql, &values)
+                .await?
+                .iter()
+                .map(message)
+                .collect::<Result<Vec<_>>>()?;
+            let cfg = settings::read_settings(db).await?;
             for item in &mut items {
                 attach_share(item, &cfg);
-                // A filter chooses matching batches, never a misleading subset of their outcomes.
-                if filter.grouped {
-                    batches.insert(item.uuid.clone(), batch_totals(db, &item.uuid)?);
-                }
             }
+            let batches = if filter.grouped && !items.is_empty() {
+                batch_totals(db, &items).await?
+            } else {
+                BTreeMap::new()
+            };
             Ok(History {
                 total,
                 items,
@@ -198,41 +221,54 @@ impl Db {
         if !(1..=32 * 86400).contains(&until.saturating_sub(from)) {
             return Err(invalid("请指定不超过 32 天的统计范围"));
         }
-        self.run(move |db| {
+        self.read(async move |db| {
             let channels = db
-                .prepare(
+                .query(
                     "WITH metrics AS (
                    SELECT channel_id, max(id) AS latest, count(*) AS total,
                      count(*) FILTER(WHERE status='success') AS success,
                      count(*) FILTER(WHERE status='failed') AS failed,
-                     avg(duration_ms) AS duration, count(duration_ms) AS timed
-                   FROM messages WHERE created_at>=? AND created_at<? GROUP BY channel_id
+                     avg(duration_ms)::double precision AS duration, count(duration_ms) AS timed
+                   FROM messages WHERE created_at>=$1 AND created_at<$2 GROUP BY channel_id
                  )
                  SELECT m.channel_id,m.channel,m.kind,total,success,failed,duration,timed
                  FROM metrics JOIN messages m ON m.id=latest ORDER BY total DESC,m.channel_id",
-                )?
-                .query_map([from, until], |r| {
+                    &[&from, &until],
+                )
+                .await?
+                .iter()
+                .map(|r| {
                     Ok(ChannelStats {
-                        channel_id: r.get(0)?,
-                        channel: r.get(1)?,
-                        kind: r.get(2)?,
+                        channel_id: r.try_get(0)?,
+                        channel: r.try_get(1)?,
+                        kind: r.try_get(2)?,
                         counts: Counts {
-                            total: r.get(3)?,
-                            success: r.get(4)?,
-                            failed: r.get(5)?,
+                            total: r.try_get(3)?,
+                            success: r.try_get(4)?,
+                            failed: r.try_get(5)?,
                         },
-                        average_ms: r.get(6)?,
-                        timed: r.get(7)?,
+                        average_ms: r.try_get(6)?,
+                        timed: r.try_get(7)?,
                     })
-                })?
-                .collect::<sql::Result<_>>()?;
-            let failures=db.prepare(
-                "SELECT coalesce(failure_kind,'unknown'),coalesce(error,'原因未知'),count(*) AS n
-                 FROM messages WHERE created_at>=? AND created_at<? AND status='failed'
-                 GROUP BY failure_kind,error ORDER BY n DESC,1,2 LIMIT 10"
-            )?.query_map([from,until],|r| Ok(Cause {
-                failure_kind:r.get(0)?,error:r.get(1)?,count:r.get(2)?
-            }))?.collect::<sql::Result<_>>()?;
+                })
+                .collect::<Result<_>>()?;
+            let failures = db
+                .query(
+                    "SELECT coalesce(failure_kind,'unknown'),coalesce(error,'原因未知'),count(*) AS n
+                     FROM messages WHERE created_at>=$1 AND created_at<$2 AND status='failed'
+                     GROUP BY failure_kind,error ORDER BY n DESC,1,2 LIMIT 10",
+                    &[&from, &until],
+                )
+                .await?
+                .iter()
+                .map(|r| {
+                    Ok(Cause {
+                        failure_kind: r.try_get(0)?,
+                        error: r.try_get(1)?,
+                        count: r.try_get(2)?,
+                    })
+                })
+                .collect::<Result<_>>()?;
             Ok(Breakdown { channels, failures })
         })
         .await
