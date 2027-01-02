@@ -46,6 +46,8 @@ docker build -t ghcr.io/saoci/gateway:latest .
 docker compose up -d --pull never
 ```
 
+官方镜像的控制台版本号和启动日志跟随 GitHub Release 标签。本地构建默认使用 `backend/Cargo.toml` 中的版本号，也可以在 `docker build` 时加上 `--build-arg GATEWAY_RELEASE_TAG=v0.5.0` 指定版本。
+
 ### Docker Run
 
 ```sh

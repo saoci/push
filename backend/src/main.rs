@@ -321,7 +321,7 @@ async fn serve_app(
     runtime::start(&app).await.map_err(|e| e.1)?;
     println!(
         "Gateway {} listening on http://{}",
-        env!("CARGO_PKG_VERSION"),
+        env!("GATEWAY_VERSION"),
         listener.local_addr()?
     );
     let stop = app.runtime.stop.clone();

@@ -190,7 +190,7 @@ pub async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Result<Res
 }
 
 fn session_info() -> Json<Value> {
-    Json(json!({"version":env!("CARGO_PKG_VERSION")}))
+    Json(json!({"version":env!("GATEWAY_VERSION")}))
 }
 
 pub async fn session(State(app): State<Shared>, headers: HeaderMap) -> Response {

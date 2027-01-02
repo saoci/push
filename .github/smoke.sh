@@ -43,7 +43,8 @@ admin() {
   curl --fail-with-body -sS -b "$cookie" -H 'X-Gateway-Client: web' \
     -H 'Content-Type: application/json' "$@"
 }
-curl -fsS -c "$cookie" -X POST -H "Authorization: Bearer $admin_token" "$url/api/session" >/dev/null
+curl -fsS -c "$cookie" -X POST -H "Authorization: Bearer $admin_token" "$url/api/session" \
+  | jq -e --arg version "${TAG#v}" '.version == $version'
 admin "$url/api/push-token" | jq -e '.enabled==false'
 push_token="push_$(openssl rand -hex 32)"
 admin -X PUT -d "$(jq -nc --arg token "$push_token" '{token:$token}')" "$url/api/push-token"

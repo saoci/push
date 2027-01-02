@@ -247,7 +247,7 @@ impl Github {
     }
 
     async fn identify(&self, client: &Credentials, code: &str, verifier: &str) -> Option<User> {
-        let agent = concat!("Gateway/", env!("CARGO_PKG_VERSION"));
+        let agent = concat!("Gateway/", env!("GATEWAY_VERSION"));
         let token = transport::client(&self.token_url, self.local)
             .await
             .ok()?

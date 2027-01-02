@@ -11,6 +11,8 @@ RUN apk add --no-cache build-base
 WORKDIR /build/backend
 COPY backend/ ./
 COPY --from=web /build/frontend/dist ../frontend/dist
+ARG GATEWAY_RELEASE_TAG
+ENV GATEWAY_RELEASE_TAG=${GATEWAY_RELEASE_TAG}
 
 FROM source AS test
 RUN cargo test --locked --no-run
