@@ -23,6 +23,14 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+async function searchFor(value: string) {
+  const search = container.querySelector<HTMLInputElement>('input[type="search"]')!
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, value)
+    search.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+}
+
 test("公开页仅请求公开数据，支持多状态筛选与模糊搜索", async () => {
   const items = [
     { name: "API 入口", status: "up", kind: "http", day: [99, 100], days: [] },
@@ -50,15 +58,53 @@ test("公开页仅请求公开数据，支持多状态筛选与模糊搜索", as
   expect(services()).toEqual(["备份"])
   await act(() => filter("up").click())
   expect(services()).toEqual(["API 入口", "备份"])
-  const search = container.querySelector<HTMLInputElement>('input[type="search"]')!
-  await act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "api")
-    search.dispatchEvent(new Event("input", { bubbles: true }))
-  })
+  await searchFor("api")
   expect(services()).toEqual(["API 入口"])
+  expect(filter("down").textContent).toContain("1")
+  expect(container.textContent).toContain("1 项服务发生故障 · 共 4 项服务")
   expect(container.textContent).toContain("99.00%")
   await act(() => container.querySelector<HTMLButtonElement>(".status-selection button")!.click())
   expect(services()).toHaveLength(4)
+})
+
+test("搜索和状态筛选展开匹配分组，刷新保留手动收起，清空恢复筛选前状态", async () => {
+  const item = { status: "up", kind: "http", day: [1, 1], days: [] }
+  const items = [{ ...item, name: "API", group: "网站" }, { ...item, name: "网关" }]
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ at: today, items }))
+    .mockResolvedValueOnce(Response.json({ at: today + 30, items: [...items, { ...item, name: "备份", status: "down" }] }))
+  vi.stubGlobal("fetch", fetch)
+  await act(() => root.render(<PublicStatus />))
+  const toggles = () => [...container.querySelectorAll<HTMLButtonElement>(".status-toggle")]
+  const expanded = () => toggles().map((button) => button.getAttribute("aria-expanded"))
+  const bulk = () => container.querySelector<HTMLButtonElement>(".status-tools > button")
+  expect(bulk()?.textContent).toBe("全部收起")
+  await act(() => bulk()!.click())
+  expect(expanded()).toEqual(["false", "false"])
+  expect(bulk()?.textContent).toBe("全部展开")
+  await act(() => bulk()!.click())
+  expect(expanded()).toEqual(["true", "true"])
+  await act(() => toggles()[0].click())
+  await searchFor("网站")
+  expect(expanded()).toEqual(["true"])
+  expect(bulk()).toBeNull()
+  await act(() => toggles()[0].click())
+  await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="刷新服务状态"]')!.click())
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(container.textContent).toContain("1 项服务发生故障 · 共 3 项服务")
+  expect(expanded()).toEqual(["false"])
+  await searchFor("api")
+  expect(expanded()).toEqual(["true"])
+  await searchFor("")
+  expect(expanded()).toEqual(["false", "true"])
+  await act(() => container.querySelector<HTMLButtonElement>('button[data-status="up"]')!.click())
+  expect(expanded()).toEqual(["true", "true"])
+  await act(() => bulk()!.click())
+  expect(expanded()).toEqual(["false", "false"])
+  await act(() => container.querySelector<HTMLButtonElement>('button[data-status="down"]')!.click())
+  expect(expanded()).toEqual(["true", "true"])
+  await act(() => container.querySelector<HTMLButtonElement>(".status-selection button")!.click())
+  expect(expanded()).toEqual(["false", "true"])
 })
 
 test("按 UTC 日期排列历史，方向键可查看缺测和部分失败", async () => {
@@ -124,11 +170,7 @@ test("子页独立请求、跨协议分组并在下线后移除页面品牌和�
     expect(toggle.getAttribute("aria-expanded")).toBe("false")
     await act(() => toggle.click())
     expect(toggle.getAttribute("aria-expanded")).toBe("true")
-    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!
-    await act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "网站")
-      search.dispatchEvent(new Event("input", { bubbles: true }))
-    })
+    await searchFor("网站")
     expect(names("h3")).toEqual(["博客", "检查端口"])
     await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="刷新服务状态"]')!.click())
     expect(container.textContent).toContain("页面不存在")

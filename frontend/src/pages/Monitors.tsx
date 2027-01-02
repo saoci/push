@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react"
-import { Button, Empty, Input, LayerCard, Link } from "@cloudflare/kumo"
+import { memo, useCallback, useMemo, useState } from "react"
+import { Button, Empty, Input, LayerCard, Link, Pagination } from "@cloudflare/kumo"
 import { ArrowSquareOut, BellSlash, CaretRight, Plus, Pulse } from "@phosphor-icons/react"
 import { useRemote, type Channel } from "../api"
 import { Alert, notify } from "../components/Common"
@@ -22,6 +22,29 @@ interface Props {
 
 const filters = { all: "全部", ...statusLabel }
 type Filter = MonitorStatus | "all"
+const pageSize = 20
+
+function summarize(items: Monitor[], filter: Filter, query: string) {
+  const counts: Record<MonitorStatus, number> = { up: 0, down: 0, paused: 0, maintenance: 0, unknown: 0 }
+  const visible: Monitor[] = []
+  let successes = 0
+  let total = 0
+  const matches = (value: string) => value.toLowerCase().includes(query)
+  for (const monitor of items) {
+    const { config, state, day, status_pages } = monitor
+    counts[state.status]++
+    successes += day[0]
+    total += day[1]
+    if (filter !== "all" && state.status !== filter) continue
+    if (
+      !query || matches(config.name) || matches(config.public_name) || matches(config.target) ||
+      status_pages?.some((page) => matches(page.name))
+    ) {
+      visible.push(monitor)
+    }
+  }
+  return { counts, successes, total, visible }
+}
 
 function heartbeatInterval(seconds: number) {
   if (seconds % 86400 === 0) return seconds / 86400 + " 天"
@@ -38,20 +61,18 @@ interface ListProps {
   manage: () => void
 }
 
-function MonitorList({ items, hidden, inspect, add, manage }: ListProps) {
+const MonitorList = memo(function MonitorList({ items, hidden, inspect, add, manage }: ListProps) {
   const [search, find] = useState("")
   const [filter, choose] = useState<Filter>("all")
+  const [page, setPage] = useState(1)
   const length = useHistoryLength()
-  if (hidden) return null
   const query = search.trim().toLowerCase()
-  const visible = items.filter(({ config, state, status_pages }) =>
-    (filter === "all" || state.status === filter) &&
-    [config.name, config.public_name, config.target, ...(status_pages ?? []).map((p) => p.name)]
-      .some((v) => v.toLowerCase().includes(query)),
-  )
-  const count = (status: MonitorStatus) => items.filter((m) => m.state.status === status).length
-  const total = items.reduce((n, m) => n + m.day[1], 0)
-  const successes = items.reduce((n, m) => n + m.day[0], 0)
+  const summary = useMemo(() => hidden ? null : summarize(items, filter, query), [hidden, items, filter, query])
+  if (!summary) return null
+  const { visible, counts, successes, total } = summary
+  const pages = Math.max(1, Math.ceil(visible.length / pageSize))
+  // A live update can remove the last matching monitor on the current page.
+  if (page > pages) setPage(pages)
   return (
     <LayerCard className="monitor-panel">
       <LayerCard.Secondary className="panel-head wrap-items">
@@ -71,7 +92,7 @@ function MonitorList({ items, hidden, inspect, add, manage }: ListProps) {
               {(["up", "down", "paused"] as const).map((s) => (
                 <div key={s}>
                   <dt>{s === "up" ? "运行正常" : statusLabel[s]}</dt>
-                  <dd>{count(s)}</dd>
+                  <dd>{counts[s]}</dd>
                 </div>
               ))}
               <div>
@@ -87,9 +108,12 @@ function MonitorList({ items, hidden, inspect, add, manage }: ListProps) {
                     size="sm"
                     variant={key === filter ? "secondary" : "ghost"}
                     aria-pressed={key === filter}
-                    onClick={() => choose(key)}
+                    onClick={() => {
+                      if (filter !== key) setPage(1)
+                      choose(key)
+                    }}
                   >
-                    {filters[key]}{(key === "unknown" || key === "maintenance") && count(key) > 0 && " " + count(key)}
+                    {filters[key]}{(key === "unknown" || key === "maintenance") && counts[key] > 0 && " " + counts[key]}
                   </Button>
                 ))}
               </div>
@@ -98,11 +122,26 @@ function MonitorList({ items, hidden, inspect, add, manage }: ListProps) {
                 type="search"
                 placeholder="搜索监控名称或地址"
                 value={search}
-                onChange={(e) => find(e.target.value)}
+                onChange={(e) => {
+                  find(e.target.value)
+                  setPage(1)
+                }}
               />
             </div>
+            {pages > 1 && (
+              <Pagination
+                className="pagination" page={page} setPage={setPage} perPage={pageSize} totalCount={visible.length}
+                labels={{
+                  navigation: "监控分页", firstPage: "第一页", previousPage: "上一页",
+                  nextPage: "下一页", lastPage: "最后一页", pageNumber: "页码",
+                }}
+              >
+                <Pagination.Info>{() => <>共 {visible.length} 项 · 第 {page} / {pages} 页</>}</Pagination.Info>
+                <Pagination.Controls />
+              </Pagination>
+            )}
             {visible.length === 0 && <Empty size="sm" title="没有匹配的监控" />}
-            {visible.map((monitor) => {
+            {visible.slice((page - 1) * pageSize, page * pageSize).map((monitor) => {
               const { id, config, state, day, days } = monitor
               return (
                 <div className="monitor-row" key={id}>
@@ -148,7 +187,7 @@ function MonitorList({ items, hidden, inspect, add, manage }: ListProps) {
       </LayerCard.Primary>
     </LayerCard>
   )
-}
+})
 
 export default function Monitors({ channels, revision, messageFeed, refresh }: Props) {
   const [feed, update] = useState(0)
@@ -159,10 +198,12 @@ export default function Monitors({ channels, revision, messageFeed, refresh }: P
   const [secret, reveal] = useState("")
   const { data, error, loading } = useRemote<Monitor[]>("monitors", revision, feed)
 
-  function open(id?: number) {
+  const add = useCallback(() => edit("new"), [])
+  const managePages = useCallback(() => manage(true), [])
+  const open = useCallback((id?: number) => {
     inspect(id)
     window.scrollTo(0, 0)
-  }
+  }, [])
 
   if (loading && !data) return <PanelLoading label="正在加载监控" />
   return (
@@ -173,8 +214,8 @@ export default function Monitors({ channels, revision, messageFeed, refresh }: P
           items={data}
           hidden={current !== undefined || managing}
           inspect={open}
-          add={() => edit("new")}
-          manage={() => manage(true)}
+          add={add}
+          manage={managePages}
         />
       )}
       {managing && data && (

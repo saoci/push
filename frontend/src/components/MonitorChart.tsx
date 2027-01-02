@@ -1,10 +1,11 @@
-import { TimeseriesChart, type TimeseriesData } from "@cloudflare/kumo/components/chart"
+import { ChartPalette, TimeseriesChart, type TimeseriesData } from "@cloudflare/kumo/components/chart"
 import * as echarts from "echarts/core"
 import { LineChart } from "echarts/charts"
 import { AriaComponent, BrushComponent, GridComponent, ToolboxComponent, TooltipComponent } from "echarts/components"
 import { CanvasRenderer } from "echarts/renderers"
 import type { MonitorDetail } from "../monitors"
 import { timestamp } from "./Common"
+import { useTheme } from "../theme"
 
 echarts.use([LineChart, GridComponent, TooltipComponent, BrushComponent, ToolboxComponent, AriaComponent, CanvasRenderer])
 
@@ -13,6 +14,8 @@ const date = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit"
 const ms = (value: number) => value.toLocaleString() + " ms"
 
 export default function MonitorChart({ checks }: { checks: MonitorDetail["checks"] }) {
+  const { theme } = useTheme()
+  const dark = theme === "dark"
   const points: TimeseriesData["data"] = []
   for (const check of checks) {
     if (check.ms !== null) points.push([check.at * 1000, check.ms])
@@ -21,7 +24,8 @@ export default function MonitorChart({ checks }: { checks: MonitorDetail["checks
   return (
     <TimeseriesChart
       echarts={echarts}
-      data={[{ name: "检测耗时", color: "#1863dc", data: points }]}
+      data={[{ name: "检测耗时", color: ChartPalette.categorical(0, dark), data: points }]}
+      isDarkMode={dark}
       height={212}
       xAxisTickCount={5}
       xAxisTickFormat={longer ? date.format : clock.format}

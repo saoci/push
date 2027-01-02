@@ -1,35 +1,24 @@
 @import "@cloudflare/kumo/styles/standalone";
 :root {
-  color-scheme: light;
-  --soft: #fafafa;
-  --muted: #555c66;
+  --soft: var(--color-kumo-canvas);
+  --surface: var(--color-kumo-base);
+  --muted: var(--text-color-kumo-subtle);
   --line: var(--color-kumo-line);
-  --blue: var(--color-kumo-brand);
+  --blue: var(--text-color-kumo-link);
+  --ink: var(--text-color-kumo-strong);
+  --success: var(--text-color-kumo-success);
+  --danger: var(--text-color-kumo-danger);
+  --warning: var(--text-color-kumo-warning);
 }
 body {
   background: var(--soft);
-  color: var(--text-color-kumo-default, #17181a);
+  color: var(--text-color-kumo-default);
   font:
     14px/1.5 -apple-system,
     BlinkMacSystemFont,
     "PingFang SC",
     "Microsoft YaHei",
     sans-serif;
-}
-body :is(button, input, textarea, select, td, th):where(:not([data-kumo-part="close"])),
-.gateway-badge {
-  font-size: 14px;
-}
-button:where(:not([data-kumo-part="close"])) {
-  cursor: pointer;
-  transition: none;
-}
-button:disabled {
-  cursor: default;
-}
-button:where(:not([data-kumo-part="close"])):focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 2px;
 }
 h1,
 h2:where(:not([data-toast-title])),
@@ -162,7 +151,7 @@ aside.console-nav {
   gap: 12px;
 }
 .workspace .panel-head h2 {
-  color: #1c1c1c;
+  color: var(--ink);
 }
 .workspace .flush {
   padding: 0;
@@ -182,20 +171,38 @@ aside.console-nav {
   background: var(--muted);
 }
 .dot.success {
-  background: #17a249;
+  background: var(--success);
 }
 .dot.failed {
-  background: #e6382d;
+  background: var(--danger);
 }
 .gateway-badge {
   gap: 6px;
   padding: 3px 9px;
 }
 .login {
+  position: relative;
   min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: 18px;
+}
+.login-tools {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+}
+.theme-picker,
+.nav-actions {
+  display: flex;
+  align-items: center;
+}
+.nav-actions {
+  gap: 4px;
+}
+.console-nav .nav-foot .version,
+.console-nav[data-state="collapsed"] .theme-picker {
+  display: none;
 }
 .login-panel {
   width: min(404px, 100%);
@@ -222,9 +229,6 @@ aside.console-nav {
   content: "";
   flex: 1;
   border-top: 1px solid var(--line);
-}
-.login-panel .github-login {
-  --color-kumo-brand: #18181b;
 }
 .fields,
 .guide-panel {

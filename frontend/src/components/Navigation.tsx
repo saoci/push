@@ -2,6 +2,7 @@ import { type CSSProperties, type ReactNode, useEffect } from "react"
 import { Button, Sidebar, useSidebar } from "@cloudflare/kumo"
 import { Pulse, Clock, Code, Gear, Globe, House, List, SignOut, Stack, WebhooksLogo } from "@phosphor-icons/react"
 import { Brand } from "./Brand"
+import { ThemePicker } from "./ThemePicker"
 
 export const pages = [
   { title: "概览", icon: House, hash: "#overview" },
@@ -107,14 +108,17 @@ export function Navigation({ page, connected, error, version, exiting, signout }
           {error ? "连接异常" : connected ? "服务正常" : "连接中"}
         </span>
         <span className="version">v{version}</span>
-        <Button
-          title="退出登录"
-          shape="square"
-          aria-label="退出登录"
-          icon={SignOut}
-          loading={exiting}
-          onClick={signout}
-        />
+        <div className="nav-actions">
+          <ThemePicker />
+          <Button
+            title="退出登录"
+            shape="square"
+            aria-label="退出登录"
+            icon={SignOut}
+            loading={exiting}
+            onClick={signout}
+          />
+        </div>
       </Sidebar.Footer>
     </Sidebar>
   )

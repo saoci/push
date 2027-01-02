@@ -5,6 +5,7 @@ import { BatchDetails, BatchState, DeliveryInfo } from "../components/BatchDetai
 import { Sharing } from "../components/Sharing"
 import { HistoryFilters, emptyFilters, appendFilters } from "../components/HistoryFilters"
 import { RowLoading } from "../components/Loading"
+import { TextAction } from "../components/TextAction"
 import {
   Button, Checkbox, Empty, LayerCard, LayerDialog as Dialog,
   Pagination, Select, Switch, Table, Toolbar,
@@ -115,10 +116,10 @@ export default function Messages({ channels, filterChannels, shareHours, revisio
           {more ? (
             <>
               <h2>最近消息</h2>
-              <Button size="sm" variant="ghost" className="text-action" onClick={more}>
+              <TextAction onClick={more}>
                 查看全部
                 <ArrowRight />
-              </Button>
+              </TextAction>
             </>
           ) : (
             <div className="filters history-filters">

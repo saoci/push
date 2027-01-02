@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore, type PointerEvent } from "react"
+import { cloneElement, memo, useMemo, useState, useSyncExternalStore, type PointerEvent } from "react"
 import { uptime, type Day } from "../monitors"
 import "../public-status.css"
 
@@ -13,6 +13,31 @@ export function useHistoryLength() {
 
 const secondsPerDay = 86400
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "long", timeZone: "UTC" })
+const dayListeners = new Set<() => void>()
+let midnight: number
+
+function utcDay(at = Date.now() / 1000) {
+  return Math.floor(at / secondsPerDay) * secondsPerDay
+}
+
+// All live calendars share a single timer, even when no checks arrive overnight.
+function scheduleMidnight() {
+  midnight = window.setTimeout(() => {
+    scheduleMidnight()
+    dayListeners.forEach((update) => update())
+  }, (utcDay() + secondsPerDay) * 1000 - Date.now())
+}
+
+function subscribeDay(update: () => void) {
+  if (!dayListeners.size) scheduleMidnight()
+  dayListeners.add(update)
+  return () => {
+    dayListeners.delete(update)
+    if (!dayListeners.size) window.clearTimeout(midnight)
+  }
+}
+
+const fixedDay = () => () => {}
 
 function dayStatus(sample?: Day) {
   if (!sample?.[2]) return "empty"
@@ -26,24 +51,42 @@ interface Props {
   at?: number
 }
 
-// Align the calendar with the server's UTC day buckets. A missing bucket
-// stays empty even if checks immediately before and after it succeeded.
-export function UptimeBar({ days, name, at = Date.now() / 1000 }: Props) {
+export function UptimeBar({ days, name, at }: Props) {
+  const today = useSyncExternalStore(at === undefined ? subscribeDay : fixedDay, () => utcDay(at))
+  return <Calendar days={days} name={name} today={today} />
+}
+
+const Calendar = memo(function Calendar({ days, name, today }: { days: Day[]; name: string; today: number }) {
   const length = useHistoryLength()
-  const today = Math.floor(at / secondsPerDay) * secondsPerDay
-  const samples = new Map(days.map((day) => [day[0], day]))
+  const start = today - (length - 1) * secondsPerDay
+  const samples = useMemo(() => new Map(days.map((day) => [day[0], day])), [days])
+  const cells = useMemo(() => Array.from({ length }, (_, i) => (
+    <span
+      key={i}
+      className="uptime-day"
+      data-index={i}
+      data-condition={dayStatus(samples.get(start + i * secondsPerDay))}
+    />
+  )), [length, samples, start])
   const [index, select] = useState<number>()
   const active = Math.min(index ?? length - 1, length - 1)
-  const start = today - (length - 1) * secondsPerDay
   const selected = start + active * secondsPerDay
   const [, success, total] = samples.get(selected) ?? [selected, 0, 0]
   const label = date.format(selected * 1000) + " UTC"
   const result = total ? `成功 ${success} / ${total} 次 · ${uptime([success, total])}` : "无检测记录"
+  const bars = cells.slice()
+  if (index !== undefined) bars[active] = cloneElement(cells[active], { "data-selected": true })
 
   function inspect(event: PointerEvent<HTMLDivElement>) {
-    const { left, width } = event.currentTarget.getBoundingClientRect()
-    const pos = Math.floor(((event.clientX - left) / width) * length)
-    select(Math.max(0, Math.min(length - 1, pos)))
+    // Hover usually hits a cell directly. Gaps and captured touch drags need coordinates.
+    const cell = (event.target as HTMLElement).dataset.index
+    let pos = Number(cell)
+    if (cell === undefined || (event.type === "pointermove" && event.buttons)) {
+      const { left, width } = event.currentTarget.getBoundingClientRect()
+      if (!width) return
+      pos = Math.max(0, Math.min(length - 1, Math.floor(((event.clientX - left) / width) * length)))
+    }
+    if (pos !== index || event.type === "pointerdown") select(pos)
   }
 
   return (
@@ -76,14 +119,7 @@ export function UptimeBar({ days, name, at = Date.now() / 1000 }: Props) {
         if (event.pointerType !== "touch") select(undefined)
       }}
     >
-      {Array.from({ length }, (_, i) => (
-        <span
-          key={i}
-          className="uptime-day"
-          data-condition={dayStatus(samples.get(start + i * secondsPerDay))}
-          data-selected={(index !== undefined && i === active) || undefined}
-        />
-      ))}
+      {bars}
       {index !== undefined && (
         <span
           aria-hidden
@@ -96,4 +132,9 @@ export function UptimeBar({ days, name, at = Date.now() / 1000 }: Props) {
       )}
     </div>
   )
-}
+}, (prev, next) => prev.name === next.name && prev.today === next.today && (
+  prev.days === next.days || (prev.days.length === next.days.length && prev.days.every(([at, ok, total], i) => {
+    const day = next.days[i]
+    return at === day[0] && ok === day[1] && total === day[2]
+  }))
+))

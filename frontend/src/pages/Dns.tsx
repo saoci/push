@@ -9,6 +9,7 @@ import { DnsExpiry } from "../components/DnsExpiry"
 import { More, Pager, Search, slicePage } from "../components/DnsControls"
 import { DnsRecords } from "../components/DnsRecords"
 import { PanelLoading } from "../components/Loading"
+import { TextAction } from "../components/TextAction"
 import {
   accountOptions, channelLabel, domains, matches, type DnsAccount, type DnsDomain, type DnsIndex,
 } from "../dns"
@@ -249,6 +250,7 @@ function ZoneDates({ zone, disabled, reload }: { zone: DnsDomain; disabled: bool
     }
   }
   const days = zone.expires_at ? Math.ceil((zone.expires_at * 1000 - Date.now()) / 86_400_000) : undefined
+  const action = checking || zone.rdap_pending ? "查询中…" : zone.rdap_error ? "查询失败 · 重试" : zone.checked_at ? "未公开 · 重查" : "查询时间"
   return (
     <>
       <Table.Cell>
@@ -267,10 +269,10 @@ function ZoneDates({ zone, disabled, reload }: { zone: DnsDomain; disabled: bool
             {zone.expiry_notify && <p className="muted">{zone.account.notify ? "已开启提醒" : "提醒已暂停"}</p>}
           </>
         ) : (
-          <Button variant="ghost" size="sm" type="button" className="text-action" title={zone.rdap_error || undefined}
+          <TextAction type="button" title={zone.rdap_error || undefined} aria-label={action + " " + zone.label}
             disabled={disabled || checking || zone.rdap_pending} onClick={lookup}>
-            {checking || zone.rdap_pending ? "查询中…" : zone.rdap_error ? "查询失败 · 重试" : zone.checked_at ? "未公开 · 重查" : "查询时间"}
-          </Button>
+            {action}
+          </TextAction>
         )}
       </Table.Cell>
     </>
@@ -370,7 +372,7 @@ function Zones(props: Directory & { groups: string[]; open: (id: number) => void
             {rows.map((z) => (
               <Table.Row key={z.id}>
                 <Table.Cell>
-                  <Button variant="ghost" size="sm" className="text-action" onClick={() => open(z.id)}>{z.display}</Button>
+                  <TextAction aria-label={z.label} onClick={() => open(z.id)}>{z.display}</TextAction>
                   {z.remark && <p className="muted dns-zone-remark">{z.remark}</p>}
                 </Table.Cell>
                 <Table.Cell>{z.provider.name}</Table.Cell>
@@ -383,7 +385,7 @@ function Zones(props: Directory & { groups: string[]; open: (id: number) => void
                 <Table.Cell aria-label={"记录数 " + (z.count ?? "未知")}>{z.count ?? "—"}</Table.Cell>
                 <Table.Cell>
                   <div className="dns-actions">
-                    <Button variant="ghost" size="sm" className="text-action" onClick={() => open(z.id)}>管理解析</Button>
+                    <TextAction aria-label={"管理解析 " + z.label} onClick={() => open(z.id)}>管理解析</TextAction>
                     <More label={z.label + " 的更多操作"} disabled={disabled}>
                       <Menu.Item icon={Gear} onClick={() => edit({ action: "group", zone: z })}>域名设置</Menu.Item>
                       <Menu.Item icon={PencilSimple} onClick={() => edit({ action: "edit", account: z.account })}>编辑账号</Menu.Item>
@@ -450,7 +452,9 @@ function Accounts(props: Directory & { channels: Channel[] }) {
                 </Table.Cell>
                 <Table.Cell>
                   <div className="dns-actions">
-                    <Button variant="ghost" size="sm" className="text-action" disabled={disabled} onClick={() => edit({ action: "edit", account: a })}>编辑</Button>
+                    <TextAction aria-label={"编辑账号 " + a.name} disabled={disabled} onClick={() => edit({ action: "edit", account: a })}>
+                      编辑
+                    </TextAction>
                     <More label={a.name + " 的更多操作"} disabled={disabled}>
                       <Menu.Item icon={ArrowsClockwise} onClick={() => sync([a])}>同步此账号</Menu.Item>
                       <Menu.Separator />

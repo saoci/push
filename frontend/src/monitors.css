@@ -102,20 +102,21 @@
   display: block;
   font-size: 13px;
 }
-[data-monitor-status=paused] {
-  color: #737780;
-}
+[data-monitor-status=paused],
 [data-monitor-status=unknown] {
-  color: #697585;
+  color: var(--muted);
 }
 [data-monitor-status=down] {
-  color: #c32920;
+  color: var(--danger);
 }
 [data-monitor-status=up] {
-  color: #118044;
+  color: var(--success);
+}
+[data-monitor-status=maintenance] {
+  color: var(--blue);
 }
 .monitor-retry {
-  color: #995609;
+  color: var(--warning);
 }
 .monitor-block {
   display: grid;
@@ -161,6 +162,7 @@
   }
 }
 @media (max-width: 720px) {
+  .monitor-panel .pagination,
   .monitor-filters,
   .monitor-row,
   .monitor-footnote,
@@ -225,9 +227,6 @@
     text-align: right;
   }
 }
-[data-monitor-status=maintenance] {
-  color: #265ab9;
-}
 .monitor-silence {
   border: 1px solid var(--line);
   background: var(--soft);
@@ -238,7 +237,7 @@
   margin-left: auto;
 }
 .monitor-vars code {
-  color: var(--text-color-kumo-default, #17181a);
+  color: var(--ink);
   white-space: nowrap;
 }
 .monitor-preview-actions {

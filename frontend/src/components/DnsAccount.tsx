@@ -5,6 +5,7 @@ import { channelReady, type DnsAccount, type DnsIndex, type DnsZone } from "../d
 import { DnsZoneChecklist, type ZoneChoice } from "./DnsZoneChecklist"
 import { Alert, notify, timestamp } from "./Common"
 import { SecretField } from "./Secrets"
+import { TextAction } from "./TextAction"
 
 interface DialogProps {
   close: () => void
@@ -359,9 +360,9 @@ export function ZoneGroup({ zone, account, groups, close, saved, notifications, 
             <div className="dns-registration">
               <div className="inline-item between">
                 <strong>注册信息</strong>
-                <Button variant="ghost" size="sm" className="text-action" type="button" onClick={lookup} disabled={checking || busy || manual || dates.rdap_pending}>
+                <TextAction type="button" onClick={lookup} disabled={checking || busy || manual || dates.rdap_pending}>
                   {checking || dates.rdap_pending ? "查询中…" : dates.checked_at ? "刷新时间" : "查询时间"}
-                </Button>
+                </TextAction>
               </div>
               {!manual && !error && dates.rdap_error && <Alert text={dates.rdap_error} />}
               {manual ? (
@@ -381,10 +382,10 @@ export function ZoneGroup({ zone, account, groups, close, saved, notifications, 
                 <small className="muted">{manual || dates.manual_dates
                   ? "手动填写后暂停自动刷新，查询到到期时间后恢复。"
                   : dates.checked_at ? "上次查询 " + timestamp(dates.checked_at) : "查询将向公开注册局发送域名。"}</small>
-                <Button variant="ghost" size="sm" className="text-action" type="button" disabled={busy || checking}
+                <TextAction type="button" disabled={busy || checking}
                   onClick={() => { setManual(!manual); setError(""); if (manual && !dates.expires_at) setRemind(false) }}>
                   {manual ? "取消填写" : "手动填写"}
-                </Button>
+                </TextAction>
               </div>
             </div>
             <Switch

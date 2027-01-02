@@ -10,6 +10,7 @@ import {
   TooltipComponent,
 } from "echarts/components"
 import { CanvasRenderer } from "echarts/renderers"
+import { useTheme } from "../theme"
 
 echarts.use([
   LineChart,
@@ -27,6 +28,7 @@ const count = (value: number) => value.toLocaleString() + " 条"
 const update = { replaceMerge: ["series"] }
 
 export default function TrendChart({ series }: { series: TimeseriesData[] }) {
+  const { theme } = useTheme()
   const [index, setIndex] = useState<number>()
   const points = series[0]?.data ?? []
   const point = index === undefined ? undefined : points[index]
@@ -46,6 +48,7 @@ export default function TrendChart({ series }: { series: TimeseriesData[] }) {
       }}
     >
       <TimeseriesChart
+        isDarkMode={theme === "dark"}
         echarts={echarts}
         data={series}
         loading={!points.length}

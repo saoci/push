@@ -20,6 +20,7 @@ import {
 import { SecretField } from "./components/Secrets"
 import { Alert, notify, statusLabels, toasts } from "./components/Common"
 import { Brand, SiteProvider } from "./components/Brand"
+import { ThemePicker } from "./components/ThemePicker"
 import { Composer } from "./components/Composer"
 import { Trend } from "./components/Trend"
 import { useLive } from "./hooks/useLive"
@@ -312,6 +313,7 @@ function Login({
   if (loading) return <SessionLoading />
   return (
     <main className="login">
+      <div className="login-tools"><ThemePicker /></div>
       <LayerCard className="login-panel">
         <Brand />
         <div>

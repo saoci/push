@@ -9,6 +9,7 @@ import { Alert, timestamp } from "./Common"
 import { Pager, RecordDiff, Search } from "./DnsControls"
 import { RowLoading } from "./Loading"
 import { CopyValue } from "./Secrets"
+import { TextAction } from "./TextAction"
 
 function summary(event: DnsEvent) {
   if (event.action === "account" && event.zone) return "设置分组"
@@ -138,7 +139,11 @@ export function DnsChanges({ index, revision }: { index: DnsIndex; revision: num
                 <Table.Cell>
                   <span className={e.notification === "failed" ? "dns-error" : ""}>{noticeLabels[e.notification]}</span>
                 </Table.Cell>
-                <Table.Cell><Button variant="ghost" size="sm" className="text-action" onClick={() => inspect(e)}>查看</Button></Table.Cell>
+                <Table.Cell>
+                  <TextAction aria-label={"查看 " + (e.zone || e.account) + " 的变更 #" + e.id} onClick={() => inspect(e)}>
+                    查看
+                  </TextAction>
+                </Table.Cell>
               </Table.Row>
             ))}
           </Table.Body>

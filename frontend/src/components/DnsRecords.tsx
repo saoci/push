@@ -9,6 +9,7 @@ import { Alert, notify, timestamp } from "./Common"
 import { More, Pager, Search, slicePage } from "./DnsControls"
 import { DnsRecordForm, type EditRecords } from "./DnsRecordForm"
 import { RowLoading } from "./Loading"
+import { TextAction } from "./TextAction"
 
 interface Props {
   zones: DnsDomain[]
@@ -69,15 +70,17 @@ export function DnsRecords(props: Props) {
   return <RecordList key={[zone.id, zone.account.revision, zone.name].join("/")} {...props} zone={zone} />
 }
 
-function RecordValue({ value }: { value: string }) {
+function RecordValue({ record }: { record: DnsRecord }) {
   const [expanded, expand] = useState(false)
+  const { value, name, type } = record
   if (value.length <= 140 && !value.includes("\n")) return <p className="body-text">{value}</p>
+  const action = expanded ? "收起记录值" : "展开记录值"
   return (
     <>
       <p className={expanded ? "body-text" : "body-text dns-value-preview"}>{value}</p>
-      <Button variant="ghost" size="sm" className="text-action" aria-expanded={expanded} onClick={() => expand(!expanded)}>
-        {expanded ? "收起记录值" : "展开记录值"}
-      </Button>
+      <TextAction aria-label={`${action} ${name} ${type}`} aria-expanded={expanded} onClick={() => expand(!expanded)}>
+        {action}
+      </TextAction>
     </>
   )
 }
@@ -197,7 +200,7 @@ function RecordList(props: Props & { zone: DnsDomain }) {
           <span>已选 {picked.length} / {changeLimit} 条</span>
           <Button size="sm" disabled={disabled || !replaceable} onClick={() => open("replace", picked)}>批量修改 IP</Button>
           <Button size="sm" disabled={disabled} onClick={() => open("delete", picked)}>批量删除</Button>
-          <Button variant="ghost" size="sm" className="text-action" onClick={() => setSelection(undefined)}>取消选择</Button>
+          <TextAction onClick={() => setSelection(undefined)}>取消选择</TextAction>
           {!replaceable && <span className="muted">批量修改 IP 需选择同一类型的 A 或 AAAA 记录。</span>}
         </div>
       )}
@@ -240,7 +243,7 @@ function RecordList(props: Props & { zone: DnsDomain }) {
                 </Table.Cell>
                 <Table.Cell>{r.type}</Table.Cell>
                 <Table.Cell>
-                  <RecordValue value={r.value} />
+                  <RecordValue record={r} />
                   {r.priority != null && <p className="muted">优先级 {r.priority}</p>}
                   {r.weight != null && <p className="muted">权重 {r.weight}</p>}
                   {r.remark && <p className="muted">{r.remark}</p>}
@@ -253,7 +256,9 @@ function RecordList(props: Props & { zone: DnsDomain }) {
                 <Table.Cell>
                   {!writable(r) ? <span className="muted">只读</span> : (
                     <div className="dns-actions">
-                      <Button variant="ghost" size="sm" className="text-action" disabled={disabled} onClick={() => open("update", [r])}>编辑</Button>
+                      <TextAction aria-label={`编辑 ${r.name} ${r.type} 记录`} disabled={disabled} onClick={() => open("update", [r])}>
+                        编辑
+                      </TextAction>
                       <More label={r.name + " " + r.type + " 记录的更多操作"} disabled={disabled}>
                         <Menu.Item icon={Copy} onClick={() => open("copy", [r])}>复制为新记录</Menu.Item>
                         {provider.status && (

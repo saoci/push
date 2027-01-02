@@ -5,15 +5,18 @@ import { useRemote, type Counts } from "../api"
 import { Disclosure, Alert } from "./Common"
 import { ChannelStats } from "./ChannelStats"
 import { ChartLoading } from "./Loading"
+import { useTheme } from "../theme"
 
 const TrendChart = lazy(() => import("./TrendChart"))
 const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" })
 
-const metrics = [
-  { key: "total", name: "推送总量", color: ChartPalette.categorical(0) },
-  { key: "success", name: "成功", color: ChartPalette.semantic("Success") },
-  { key: "failed", name: "失败", color: ChartPalette.semantic("Attention") },
-] as const
+function metrics(dark: boolean) {
+  return [
+    { key: "total", name: "推送总量", color: ChartPalette.categorical(0, dark) },
+    { key: "success", name: "成功", color: ChartPalette.semantic("Success", dark) },
+    { key: "failed", name: "失败", color: ChartPalette.semantic("Attention", dark) },
+  ] as const
+}
 
 function days(count: number, today: Date) {
   return Array.from(
@@ -22,8 +25,8 @@ function days(count: number, today: Date) {
   )
 }
 
-export function trendSeries(dates: Date[], stats: Counts[], selected?: keyof Counts) {
-  return metrics
+export function trendSeries(dates: Date[], stats: Counts[], selected?: keyof Counts, dark = false) {
+  return metrics(dark)
     .filter(({ key }) => !selected || selected === key)
     .map(({ key, name, color }) => ({
       name,
@@ -33,6 +36,9 @@ export function trendSeries(dates: Date[], stats: Counts[], selected?: keyof Cou
 }
 
 export function Trend({ revision }: { revision: number }) {
+  const { theme } = useTheme()
+  const dark = theme === "dark"
+  const colors = useMemo(() => metrics(dark), [dark])
   const [range, setRange] = useState(7)
   const [selected, select] = useState<keyof Counts>()
   const today = new Date().setHours(0, 0, 0, 0)
@@ -43,14 +49,14 @@ export function Trend({ revision }: { revision: number }) {
   )
   const stats = data?.length === range ? data : undefined
   const series = useMemo(
-    () => (stats ? trendSeries(dates, stats, selected) : []),
-    [stats, dates, selected],
+    () => (stats ? trendSeries(dates, stats, selected, dark) : []),
+    [stats, dates, selected, dark],
   )
 
   return (
     <LayerCard className="trend">
       <div className="metrics">
-        {metrics.map(({ key, name, color }) => (
+        {colors.map(({ key, name, color }) => (
           <ChartLegend.LargeItem
             key={key}
             className="metric"

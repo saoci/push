@@ -1,6 +1,7 @@
 .public-status {
   min-height: 100dvh;
-  background: white;
+  background: var(--surface);
+  color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
 .public-status header {
@@ -42,30 +43,30 @@
 .status-notices section {
   min-width: 0;
   padding: 14px 18px;
-  border: 1px solid #f5dfb3;
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--line));
   border-radius: 7px;
-  background: #fff8eb;
-  color: #80510e;
+  background: var(--color-kumo-warning-tint);
+  color: color-mix(in srgb, var(--warning) 70%, var(--ink));
 }
 .status-notices p {
   margin-top: 4px;
   white-space: pre-wrap;
-  color: #614728;
+  color: var(--ink);
 }
 .status-notices + .status-filters {
   margin-top: 20px;
 }
 .public-status [data-status="up"] {
-  --status-color: #087552;
+  --status-color: var(--success);
 }
 .public-status [data-status="down"] {
-  --status-color: #c82222;
+  --status-color: var(--danger);
 }
 .public-status [data-status="maintenance"] {
-  --status-color: #a35b00;
+  --status-color: color-mix(in srgb, var(--warning) 80%, var(--ink));
 }
 .public-status [data-status="paused"] {
-  --status-color: #2759c1;
+  --status-color: var(--text-color-kumo-info);
 }
 .public-status [data-status="unknown"] {
   --status-color: var(--muted);
@@ -100,12 +101,20 @@
   color: var(--status-color);
 }
 .status-filters button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--status-color) 5%, white);
+  background: color-mix(in srgb, var(--status-color) 8%, var(--surface));
+  color: var(--ink);
   border: 1px solid var(--status-color);
+}
+.status-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 24px;
 }
 .status-search {
   position: relative;
-  margin-bottom: 24px;
+  flex: 1;
+  min-width: 0;
 }
 .status-search > svg {
   position: absolute;
@@ -182,7 +191,7 @@
 .status-service h3 {
   font-weight: 500;
   font-size: 15px;
-  color: #191a1d;
+  color: var(--ink);
   overflow-wrap: anywhere;
   margin-right: auto;
 }
@@ -239,16 +248,16 @@
   outline-offset: 2px;
 }
 .uptime-bar [data-condition="up"], .public-status footer [data-condition="up"] {
-  --day-color: #16865f;
+  --day-color: var(--success);
 }
 .uptime-bar [data-condition="mixed"], .public-status footer [data-condition="mixed"] {
-  --day-color: #db9107;
+  --day-color: var(--warning);
 }
 .uptime-bar [data-condition="down"], .public-status footer [data-condition="down"] {
-  --day-color: #d53632;
+  --day-color: var(--danger);
 }
 .uptime-bar [data-condition="empty"], .public-status footer [data-condition="empty"] {
-  --day-color: #dfe2e6;
+  --day-color: var(--color-kumo-interact);
 }
 .uptime-day {
   flex: 1;
@@ -256,7 +265,7 @@
   border-radius: 1.5px;
 }
 .uptime-day[data-selected] {
-  outline: 1px solid #202328;
+  outline: 1px solid var(--ink);
   outline-offset: 1px;
 }
 .uptime-tip {
@@ -265,10 +274,10 @@
   z-index: 2;
   bottom: calc(100% + 6px);
   width: min(212px, 100%);
-  background: white;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 7px;
-  box-shadow: 0 3px 12px #0002;
+  box-shadow: 0 3px 12px var(--color-kumo-shadow-drop);
   padding: 10px 12px;
   font-size: 13px;
   color: var(--muted);
@@ -277,7 +286,7 @@
 }
 .uptime-tip strong {
   display: block;
-  color: #191a1d;
+  color: var(--ink);
   font-weight: 500;
   margin-bottom: 3px;
 }
@@ -307,6 +316,10 @@
     min-height: 58px;
     gap: 8px;
   }
+  .public-status .brand {
+    font-size: 18px;
+    gap: 6px;
+  }
   .public-status time {
     font-size: 12px;
   }
@@ -323,7 +336,7 @@
     font-size: 12px;
   }
   .status-filters strong {
-    font-size: 23px;
+    font-size: clamp(18px, 5.5vw, 23px);
   }
   .status-service {
     gap: 6px;
@@ -333,6 +346,9 @@
   }
   .status-rate {
     padding-right: 6px;
+  }
+  .status-tools {
+    gap: 4px;
   }
   .status-search input {
     font-size: 16px;

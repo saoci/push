@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react"
-import { Button, Checkbox } from "@cloudflare/kumo"
+import { Checkbox } from "@cloudflare/kumo"
 import { matches } from "../dns"
 import { Search } from "./DnsControls"
+import { TextAction } from "./TextAction"
 
 export interface ZoneChoice {
   key: string
@@ -60,12 +61,12 @@ export function DnsZoneChecklist({ searchLabel, choices, selected, change, disab
       {hidden > 0 && (
         <div className="dns-import-head">
           <span className="muted">搜索结果外已选 {hidden} 个</span>
-          <Button variant="ghost" size="sm"
-            type="button" className="text-action" disabled={disabled}
+          <TextAction
+            type="button" disabled={disabled}
             onClick={() => change(new Set(checkedResults.map((z) => z.key)))}
           >
             取消勾选这 {hidden} 个
-          </Button>
+          </TextAction>
         </div>
       )}
       <div className="dns-import-list">
@@ -81,7 +82,7 @@ export function DnsZoneChecklist({ searchLabel, choices, selected, change, disab
           </div>
         ))}
         {filtered.length > limit && (
-          <Button variant="ghost" size="sm" type="button" className="text-action" onClick={() => show(limit + 50)}>显示更多</Button>
+          <TextAction type="button" onClick={() => show(limit + 50)}>显示更多</TextAction>
         )}
       </div>
     </div>

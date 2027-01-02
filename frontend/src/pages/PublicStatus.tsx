@@ -1,10 +1,11 @@
-import { useContext, useEffect, useLayoutEffect, useState } from "react"
+import { useContext, useEffect, useLayoutEffect, useMemo, useState } from "react"
 import { Button, Collapsible, Input, RefreshButton } from "@cloudflare/kumo"
 import { CaretDown, CheckCircle, ClockCountdown, MagnifyingGlass, PauseCircle, Pulse, WarningCircle, Wrench } from "@phosphor-icons/react"
 import { useRemote } from "../api"
 import { Brand, defaultLogo, defaultSite, SiteContext } from "../components/Brand"
 import { Alert } from "../components/Common"
 import { RowLoading } from "../components/Loading"
+import { ThemePicker } from "../components/ThemePicker"
 import { UptimeBar, useHistoryLength } from "../components/UptimeBar"
 import { kindLabel, statusLabel, uptime, type MonitorStatus, type PublicMonitor } from "../monitors"
 import { statusPath, type Announcement, type PublicStatusData } from "../statusPages"
@@ -41,43 +42,64 @@ function Notices({ announcements, at }: { announcements: Announcement[]; at: num
   )
 }
 
-function groups(items: PublicMonitor[]) {
+function summarize(items: PublicMonitor[]) {
+  const counts = { up: 0, down: 0, maintenance: 0, paused: 0, unknown: 0 }
   const custom = new Map<string, PublicMonitor[]>()
+  const byKind: Record<PublicMonitor["kind"], PublicMonitor[]> = { http: [], tcp: [], heartbeat: [] }
   for (const item of items) {
-    if (!item.group) continue
+    counts[item.status]++
+    if (!item.group) {
+      byKind[item.kind].push(item)
+      continue
+    }
     const group = custom.get(item.group)
     if (group) group.push(item)
     else custom.set(item.group, [item])
   }
-  return [
+  const groups = [
     ...Array.from(custom, ([title, rows]) => ({ key: "group:" + title, title, rows })),
-    ...kinds.map((kind) => ({
-      key: kind,
-      title: kindLabel[kind],
-      rows: items.filter((item) => !item.group && item.kind === kind),
-    })),
+    ...kinds.map((kind) => ({ key: kind, title: kindLabel[kind], rows: byKind[kind] })),
   ]
+  return { counts, groups }
 }
 
 function Services({ items, at, announcements }: PublicStatusData) {
   const [search, setSearch] = useState("")
   const [selected, select] = useState<MonitorStatus[]>([])
+  const [closed, setClosed] = useState(() => new Set<string>())
+  const [filteredClosed, setFilteredClosed] = useState(() => new Set<string>())
   const length = useHistoryLength()
   const query = search.trim().toLowerCase()
-  const matches = groups(items).map(({ key, title, rows }) => ({
+  const filtering = !!query || selected.length > 0
+  const collapsed = filtering ? filteredClosed : closed
+  const setCollapsed = filtering ? setFilteredClosed : setClosed
+  const { counts, groups } = useMemo(() => summarize(items), [items])
+  const matches = groups.map(({ key, title, rows }) => ({
     key,
     title,
-    rows: rows.filter((item) =>
+    rows: !filtering ? rows : rows.filter((item) =>
       (!selected.length || selected.includes(item.status)) &&
       (item.name.toLowerCase().includes(query) || title.toLowerCase().includes(query)),
     ),
-  }))
+  })).filter(({ rows }) => rows.length)
   const count = matches.reduce((n, group) => n + group.rows.length, 0)
-  const counts = (status: MonitorStatus) => items.filter((item) => item.status === status).length
+  const allOpen = matches.every(({ key }) => !collapsed.has(key))
 
-  function reset() {
-    select([])
-    setSearch("")
+  function filter(text: string, statuses: MonitorStatus[]) {
+    setSearch(text)
+    select(statuses)
+    setFilteredClosed(new Set())
+  }
+
+  function toggle(key: string, open: boolean) {
+    const next = new Set(collapsed)
+    if (open) next.delete(key)
+    else next.add(key)
+    setCollapsed(next)
+  }
+
+  function toggleAll() {
+    setCollapsed(allOpen ? new Set(matches.map(({ key }) => key)) : new Set())
   }
 
   const notices = announcements?.length > 0 && <Notices key={at} at={at} announcements={announcements} />
@@ -94,8 +116,8 @@ function Services({ items, at, announcements }: PublicStatusData) {
   return (
     <>
       <p className="muted" role="status">
-        {counts("down") ? `${counts("down")} 项服务发生故障` :
-          counts("up") === items.length ? "所有服务运行正常" : `${counts("up")} 项服务运行正常`}
+        {counts.down ? `${counts.down} 项服务发生故障` :
+          counts.up === items.length ? "所有服务运行正常" : `${counts.up} 项服务运行正常`}
         {" · 共 "}{items.length} 项服务
       </p>
       {notices}
@@ -108,29 +130,47 @@ function Services({ items, at, announcements }: PublicStatusData) {
               variant="ghost"
               data-status={status}
               aria-pressed={checked}
-              onClick={() => select(checked ? selected.filter((v) => v !== status) : [...selected, status])}
+              onClick={() => filter(search, checked ? selected.filter((v) => v !== status) : [...selected, status])}
             >
               {statusLabel[status]}
-              <strong>{counts(status)}</strong>
+              <strong>{counts[status]}</strong>
             </Button>
           )
         })}
       </div>
-      <div className="status-search">
-        <MagnifyingGlass size={17} aria-hidden />
-        <Input size="lg" type="search" placeholder="搜索服务或分组" aria-label="搜索服务或分组" value={search} onChange={(e) => setSearch(e.target.value)} />
+      <div className="status-tools">
+        <div className="status-search">
+          <MagnifyingGlass size={17} aria-hidden />
+          <Input
+            size="lg"
+            type="search"
+            placeholder="搜索服务或分组"
+            aria-label="搜索服务或分组"
+            value={search}
+            onChange={(e) => filter(e.target.value, selected)}
+          />
+        </div>
+        {matches.length > 1 && (
+          <Button variant="ghost" size="sm" onClick={toggleAll}>
+            {allOpen ? "全部收起" : "全部展开"}
+          </Button>
+        )}
       </div>
-      {(query || selected.length > 0) && (
+      {filtering && (
         <div className="status-selection">
           <span role="status">已筛选出 {count} 项服务</span>
-          <Button variant="ghost" size="sm" onClick={reset}>清除筛选</Button>
+          <Button variant="ghost" size="sm" onClick={() => filter("", [])}>清除筛选</Button>
         </div>
       )}
       {!count && <div className="status-empty">没有符合条件的服务</div>}
       {matches.map(({ key, title, rows: group }) => {
-        if (!group.length) return null
         return (
-          <Collapsible.Root className="status-section" key={key} defaultOpen>
+          <Collapsible.Root
+            className="status-section"
+            key={key}
+            open={!collapsed.has(key)}
+            onOpenChange={(open) => toggle(key, open)}
+          >
             <h2>
               <Collapsible.Trigger className="status-toggle">
                 <CaretDown size={16} aria-hidden />
@@ -225,6 +265,7 @@ function StatusPage({ path }: { path: string }) {
         <div>
           <Brand preview={{ name: site.name, logo }} />
           {page && <time dateTime={new Date(page.at * 1000).toISOString()}>更新于 {new Date(page.at * 1000).toLocaleTimeString("zh-CN", { hour12: false })}</time>}
+          <ThemePicker />
           <RefreshButton aria-label="刷新服务状态" title="每 30 秒自动刷新" loading={loading} onClick={reload} />
         </div>
       </header>
